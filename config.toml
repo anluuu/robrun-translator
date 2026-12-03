@@ -9,7 +9,7 @@ modo = 1      # 1 = tradução direta (mais rápido) · 3 = com glossário
 # Basta um pedaço do nome (maiúsculas não importam).
 entrada = "fifine"        # seu microfone
 cable = "CABLE Input"     # para onde vai a voz em inglês (o jogo escuta o CABLE Output)
-fone = ""                 # onde você ouve a tradução baixinho; vazio = saída padrão do Windows
+fone = "HyperX"           # onde você ouve a tradução baixinho; vazio = saída padrão do Windows (não pode ser o CABLE)
 
 [volumes]
 cable = 1.0
