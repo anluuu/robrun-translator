@@ -6,6 +6,8 @@ const MIN_WORDS_PER_CHUNK: usize = 3;
 /// A first chunk longer than this, with no punctuation, is cut so speech can start early.
 const MAX_FIRST_CHUNK_WORDS: usize = 12;
 const FIRST_CHUNK_CUT_WORDS: usize = 8;
+/// A short opening piece is not merged forward if the first chunk would reach this many words.
+const LONG_FIRST_CHUNK_WORDS: usize = 10;
 
 /// Splits after `. ! ? ; ,` (when followed by a space), merging pieces under 3 words into the
 /// next one (or the previous one, if last). A first chunk over 12 words is cut after word 8.
@@ -27,6 +29,14 @@ pub fn split_chunks(text: &str) -> Vec<String> {
     let mut chunks: Vec<String> = Vec::new();
     let mut pending = String::new();
     for piece in pieces {
+        // A short opening ("Be careful,") is spoken alone when merging it would make a long first
+        // chunk: speech starts sooner and the rest is synthesized while it plays.
+        if chunks.is_empty()
+            && !pending.is_empty()
+            && pending.split_whitespace().count() + piece.split_whitespace().count() >= LONG_FIRST_CHUNK_WORDS
+        {
+            chunks.push(std::mem::take(&mut pending));
+        }
         let joined = format!("{pending} {piece}").trim().to_string();
         if joined.split_whitespace().count() < MIN_WORDS_PER_CHUNK {
             pending = joined;
@@ -134,6 +144,32 @@ mod tests {
         let c = split_chunks(t);
         assert_eq!(c[0].split_whitespace().count(), 8);
         assert_eq!(c.join(" "), t);
+    }
+
+    #[test]
+    fn short_opening_stands_alone_when_merging_would_make_a_long_first_chunk() {
+        let t = "Be careful, there are two guys hiding behind the big box, wait for me to arrive and we'll go in together.";
+        assert_eq!(
+            split_chunks(t),
+            vec![
+                "Be careful,",
+                "there are two guys hiding behind the big box,",
+                "wait for me to arrive and we'll go in together."
+            ]
+        );
+    }
+
+    #[test]
+    fn short_opening_still_merges_into_a_short_first_chunk() {
+        assert_eq!(split_chunks("Careful, two behind the wall."), vec!["Careful, two behind the wall."]);
+    }
+
+    #[test]
+    fn short_pieces_later_in_the_sentence_still_merge() {
+        assert_eq!(
+            split_chunks("There are two guys behind the box, okay, wait for me to arrive before going in."),
+            vec!["There are two guys behind the box,", "okay, wait for me to arrive before going in."]
+        );
     }
 
     #[test]
