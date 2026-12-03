@@ -93,22 +93,34 @@ pub(crate) fn hold_stream<R: Send + 'static>(
     Ok((StreamGuard { _stop: stop_tx }, value))
 }
 
-/// (mic, cable, headset). An empty mic/headset means the Windows default.
+#[derive(Debug)]
+pub struct Devices {
+    pub mic: String,
+    pub cable: String,
+    /// Optional: without it the voice still goes to the game, so its problem is only a warning.
+    pub headset: Result<String, EngineError>,
+}
+
+/// An empty mic/headset means the Windows default. Mic and cable are required.
 pub fn resolve_all(
     s: &Settings,
     all: &[DeviceInfo],
     default_in: Option<&str>,
     default_out: Option<&str>,
-) -> Result<(String, String, String), EngineError> {
+) -> Result<Devices, EngineError> {
     let mic = resolve_device(&s.mic, false, all, default_in)?;
     let cable = resolve_device(&s.cable, true, all, None)?;
-    let headset = resolve_device(&s.headset, true, all, default_out)?;
-    if headset == cable {
-        return Err(EngineError::Device(format!(
-            "O fone está apontando para o CABLE ({cable}). Escolha o seu fone nas configurações."
-        )));
-    }
-    Ok((mic, cable, headset))
+    let headset = resolve_device(&s.headset, true, all, default_out).and_then(|headset| {
+        if headset == cable {
+            // Never play the quiet headset copy into the game.
+            Err(EngineError::Device(format!(
+                "o fone está apontando para o CABLE ({cable}); escolha o seu fone em headset no settings.toml"
+            )))
+        } else {
+            Ok(headset)
+        }
+    });
+    Ok(Devices { mic, cable, headset })
 }
 
 #[cfg(test)]
@@ -144,20 +156,37 @@ mod tests {
     }
 
     #[test]
-    fn headset_defaulting_to_cable_is_an_error() {
+    fn headset_defaulting_to_cable_is_a_headset_error() {
         let s = Settings { headset: "".into(), ..Default::default() };
-        let e = resolve_all(&s, &devs(), Some("Microfone (fifine)"), Some("CABLE Input (VB-Audio Virtual Cable)"))
-            .unwrap_err();
+        let d = resolve_all(&s, &devs(), Some("Microfone (fifine)"), Some("CABLE Input (VB-Audio Virtual Cable)"))
+            .unwrap();
+        let e = d.headset.unwrap_err();
         assert!(e.to_string().contains("CABLE"), "{e}");
+        assert_eq!(d.cable, "CABLE Input (VB-Audio Virtual Cable)");
+    }
+
+    #[test]
+    fn unplugged_headset_keeps_mic_and_cable() {
+        let s = Settings { headset: "logitech".into(), ..Default::default() };
+        let d = resolve_all(&s, &devs(), Some("Microfone (fifine)"), None).unwrap();
+        assert_eq!(d.mic, "Microfone (fifine)");
+        assert_eq!(d.cable, "CABLE Input (VB-Audio Virtual Cable)");
+        assert!(d.headset.unwrap_err().to_string().contains("logitech"));
+    }
+
+    #[test]
+    fn missing_cable_is_still_fatal() {
+        let s = Settings { cable: "nao-existe".into(), headset: "hyperx".into(), ..Default::default() };
+        assert!(resolve_all(&s, &devs(), Some("Microfone (fifine)"), None).is_err());
     }
 
     #[test]
     fn resolves_all_three() {
         let s = Settings { mic: "".into(), headset: "hyperx".into(), ..Default::default() };
-        let (mic, cable, headset) = resolve_all(&s, &devs(), Some("Microfone (fifine)"), None).unwrap();
-        assert_eq!(mic, "Microfone (fifine)");
-        assert_eq!(cable, "CABLE Input (VB-Audio Virtual Cable)");
-        assert_eq!(headset, "Fones (HyperX Cloud II)");
+        let d = resolve_all(&s, &devs(), Some("Microfone (fifine)"), None).unwrap();
+        assert_eq!(d.mic, "Microfone (fifine)");
+        assert_eq!(d.cable, "CABLE Input (VB-Audio Virtual Cable)");
+        assert_eq!(d.headset.unwrap(), "Fones (HyperX Cloud II)");
     }
 
     #[test]

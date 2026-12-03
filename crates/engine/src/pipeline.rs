@@ -44,6 +44,8 @@ pub enum Notification {
     Speaking { en: String, latency_ms: u64 },
     Ignored { reason: DiscardReason, en: Option<String> },
     Error { message: String },
+    /// Something degraded but the voice still reaches the game (e.g. the headset is gone).
+    Warning { message: String },
 }
 
 #[derive(Debug, Clone, Copy)]

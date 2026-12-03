@@ -41,6 +41,10 @@ function onNotification(n) {
       $("warn").textContent = n.message;
       $("warn").hidden = false;
       break;
+    case "Warning":
+      $("warn").textContent = n.message;
+      $("warn").hidden = false;
+      break;
   }
 }
 

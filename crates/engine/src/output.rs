@@ -206,8 +206,9 @@ mod tests {
     fn beep_on_headset() {
         let s = Settings::load(&DataDir::resolve().settings_file()).unwrap();
         let (def_in, def_out) = default_device_names();
-        let (_, cable, headset) = resolve_all(&s, &list_devices(), def_in.as_deref(), def_out.as_deref()).unwrap();
-        assert_ne!(headset, cable);
+        let d = resolve_all(&s, &list_devices(), def_in.as_deref(), def_out.as_deref()).unwrap();
+        let headset = d.headset.unwrap();
+        assert_ne!(headset, d.cable);
         assert!(!headset.to_uppercase().contains("CABLE"), "{headset}");
         let mut sink = DeviceSink::open(&headset, 0.3).unwrap();
         let rate = 48_000;

@@ -18,17 +18,62 @@ pub struct RecordBuffer {
     max_samples: usize,
     samples: Vec<f32>,
     recording: bool,
+    /// Set by `request_stop`; a new `start` before the stop lands cancels it.
+    stop_pending: bool,
+    /// Bumped when a pending stop is cancelled, so its ticket no longer matches.
+    generation: u64,
+    /// The input stream reported an error; the mic is gone until restart.
+    failure: Option<String>,
 }
 
 impl RecordBuffer {
     pub fn new(rate: u32, max_s: f32) -> RecordBuffer {
         let max_samples = (rate as f32 * max_s.max(0.0)) as usize;
-        RecordBuffer { rate, max_samples, samples: Vec::new(), recording: false }
+        RecordBuffer {
+            rate,
+            max_samples,
+            samples: Vec::new(),
+            recording: false,
+            stop_pending: false,
+            generation: 0,
+            failure: None,
+        }
     }
 
+    /// A press during the release tail continues the same take instead of wiping it.
     pub fn start(&mut self) {
+        if self.stop_pending && self.recording {
+            self.stop_pending = false;
+            self.generation += 1;
+            return;
+        }
         self.samples.clear();
         self.recording = true;
+    }
+
+    /// Key released: keep recording until `finish_stop` is called with the returned ticket.
+    pub fn request_stop(&mut self) -> u64 {
+        self.stop_pending = true;
+        self.generation
+    }
+
+    /// None if the key was pressed again meanwhile (the take goes on).
+    pub fn finish_stop(&mut self, ticket: u64) -> Option<Result<Audio, EngineError>> {
+        if !self.stop_pending || ticket != self.generation {
+            return None;
+        }
+        self.stop_pending = false;
+        let audio = self.take();
+        Some(match &self.failure {
+            Some(why) => Err(EngineError::Device(format!(
+                "o microfone parou ({why}); confira se está conectado e reinicie o tradutor"
+            ))),
+            None => Ok(audio),
+        })
+    }
+
+    pub fn fail(&mut self, why: String) {
+        self.failure = Some(why);
     }
 
     pub fn push(&mut self, interleaved: &[f32], channels: usize) {
@@ -82,13 +127,17 @@ impl Recorder {
         lock(&self.buf).start();
     }
 
-    /// Keeps recording for `tail` (the end of the last word), then delivers 16 kHz audio.
-    pub fn stop_after(&self, tail: Duration, deliver: impl FnOnce(Audio) + Send + 'static) {
+    /// Keeps recording for `tail` (the end of the last word), then delivers 16 kHz audio,
+    /// or the mic error. Delivers nothing if T is pressed again within the tail.
+    pub fn stop_after(&self, tail: Duration, deliver: impl FnOnce(Result<Audio, EngineError>) + Send + 'static) {
         let buf = self.buf.clone();
+        let ticket = lock(&buf).request_stop();
         std::thread::spawn(move || {
             std::thread::sleep(tail);
-            let audio = lock(&buf).take();
-            deliver(resample(&audio, ASR_RATE));
+            let finished = lock(&buf).finish_stop(ticket);
+            if let Some(result) = finished {
+                deliver(result.map(|audio| resample(&audio, ASR_RATE)));
+            }
         });
     }
 }
@@ -104,6 +153,7 @@ where
     f32: FromSample<T>,
 {
     let mut scratch: Vec<f32> = Vec::new();
+    let on_error = buf.clone();
     device.build_input_stream::<T, _, _>(
         *config,
         move |data: &[T], _| {
@@ -111,7 +161,7 @@ where
             scratch.extend(data.iter().map(|&s| s.to_sample::<f32>()));
             lock(&buf).push(&scratch, channels);
         },
-        |e| eprintln!("microfone: {e}"),
+        move |e| lock(&on_error).fail(e.to_string()),
         None,
     )
 }
@@ -151,5 +201,45 @@ mod tests {
         b.start();
         b.push(&[0.3; 4], 1);
         assert_eq!(b.take().samples, vec![0.3; 4]);
+    }
+
+    fn finished(b: &mut RecordBuffer, ticket: u64) -> Option<Result<Audio, EngineError>> {
+        b.finish_stop(ticket)
+    }
+
+    #[test]
+    fn tail_after_release_is_kept() {
+        let mut b = RecordBuffer::new(16_000, 1.0);
+        b.start();
+        b.push(&[0.1; 4], 1);
+        let t = b.request_stop();
+        b.push(&[0.2; 2], 1); // end of the last word
+        assert_eq!(finished(&mut b, t).unwrap().unwrap().samples.len(), 6);
+    }
+
+    #[test]
+    fn repress_during_tail_continues_the_same_take() {
+        let mut b = RecordBuffer::new(16_000, 1.0);
+        b.start();
+        b.push(&[0.1; 4], 1);
+        let first = b.request_stop();
+        b.start(); // T pressed again before the tail ended
+        b.push(&[0.2; 2], 1);
+        assert!(finished(&mut b, first).is_none(), "the first stop must not cut the new hold");
+        b.push(&[0.3; 3], 1);
+        let second = b.request_stop();
+        let audio = finished(&mut b, second).unwrap().unwrap();
+        assert_eq!(audio.samples.len(), 9);
+    }
+
+    #[test]
+    fn mic_failure_is_an_error_not_empty_audio() {
+        let mut b = RecordBuffer::new(16_000, 1.0);
+        b.fail("dispositivo removido".into());
+        b.start();
+        let t = b.request_stop();
+        let e = finished(&mut b, t).unwrap().unwrap_err();
+        assert!(e.to_string().contains("microfone"), "{e}");
+        assert!(e.to_string().contains("dispositivo removido"), "{e}");
     }
 }

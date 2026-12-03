@@ -61,8 +61,7 @@ fn start(app: &AppHandle, dir: &DataDir) -> Result<Engine, EngineError> {
     let glossary = Glossary::load(&dir.glossary_file())?;
     prepare_runtime(&dir.runtime_dir())?;
     let (default_in, default_out) = default_device_names();
-    let (mic, cable, headset) =
-        resolve_all(&settings, &list_devices(), default_in.as_deref(), default_out.as_deref())?;
+    let devices = resolve_all(&settings, &list_devices(), default_in.as_deref(), default_out.as_deref())?;
 
     let mut asr = Asr::load(&dir.whisper_model(), &dir.vad_model())?;
     asr.warm_up()?;
@@ -75,17 +74,19 @@ fn start(app: &AppHandle, dir: &DataDir) -> Result<Engine, EngineError> {
             let _ = app.emit("engine://notification", note);
         })
     };
-    let cable_sink = DeviceSink::open(&cable, settings.cable_volume)?;
-    let headset_sink: Option<Box<dyn Sink>> = match DeviceSink::open(&headset, settings.headset_volume) {
-        Ok(sink) => Some(Box::new(sink)),
-        Err(e) => {
-            notify(Notification::Error { message: format!("Fone falhou: {e}. Seguindo só no CABLE.") });
-            None
-        }
-    };
+    let cable_sink = DeviceSink::open(&devices.cable, settings.cable_volume)?;
+    let mut headset_problem = None;
+    let headset_sink: Option<Box<dyn Sink>> =
+        match devices.headset.and_then(|headset| DeviceSink::open(&headset, settings.headset_volume)) {
+            Ok(sink) => Some(Box::new(sink)),
+            Err(e) => {
+                headset_problem = Some(format!("Fone desligado: {e}. A voz continua indo para o jogo."));
+                None
+            }
+        };
     let warn = {
         let notify = notify.clone();
-        move |message: String| notify(Notification::Error { message })
+        move |message: String| notify(Notification::Warning { message })
     };
     let player = Arc::new(DualPlayer::new(Box::new(cable_sink), headset_sink, warn));
     let pipeline = Arc::new(Pipeline::new(
@@ -95,7 +96,7 @@ fn start(app: &AppHandle, dir: &DataDir) -> Result<Engine, EngineError> {
         PipelineConfig { min_speech_s: settings.min_speech_s, no_speech_threshold: settings.no_speech_threshold },
         notify.clone(),
     ));
-    let recorder = Arc::new(Recorder::open(&mic, settings.max_speech_s)?);
+    let recorder = Arc::new(Recorder::open(&devices.mic,settings.max_speech_s)?);
 
     let key = Key::parse(&settings.talk_key)
         .ok_or_else(|| EngineError::Settings(format!("tecla inválida: {}", settings.talk_key)))?;
@@ -112,12 +113,18 @@ fn start(app: &AppHandle, dir: &DataDir) -> Result<Engine, EngineError> {
                     notify(Notification::Recording);
                 }
                 TalkEvent::Released(at) => {
-                    let pipeline = pipeline.clone();
-                    recorder.stop_after(RELEASE_TAIL, move |audio| pipeline.submit(audio, at));
+                    let (pipeline, notify) = (pipeline.clone(), notify.clone());
+                    recorder.stop_after(RELEASE_TAIL, move |result| match result {
+                        Ok(audio) => pipeline.submit(audio, at),
+                        Err(e) => notify(Notification::Error { message: e.to_string() }),
+                    });
                 }
             },
         )
     };
     notify(Notification::Ready);
+    if let Some(message) = headset_problem {
+        notify(Notification::Warning { message });
+    }
     Ok(Engine { _keys: keys, _recorder: recorder, _pipeline: pipeline })
 }
