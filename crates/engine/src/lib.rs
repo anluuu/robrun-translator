@@ -4,6 +4,7 @@ pub mod error;
 pub mod glossary;
 pub mod paths;
 pub mod settings;
+pub mod text;
 
 pub use error::EngineError;
 pub use glossary::Glossary;
