@@ -27,6 +27,7 @@ arquivo_kokoro = "k.onnx"
 arquivo_vozes = "v.bin"
 voz = "am_michael"
 velocidade = 1.0
+dispositivo = "{disp_voz}"
 [traducao]
 pasta_marian = "marian"
 [filtros]
@@ -38,15 +39,23 @@ arquivo = "glossario.toml"
 """
 
 
-def escrever(tmp_path, modo=1, cable="CABLE Input", volume_fone=0.3):
+def escrever(tmp_path, modo=1, cable="CABLE Input", volume_fone=0.3, disp_voz="cuda"):
     p = tmp_path / "config.toml"
-    p.write_text(CONFIG_MINIMA.format(modo=modo, cable=cable, volume_fone=volume_fone), encoding="utf-8")
+    p.write_text(
+        CONFIG_MINIMA.format(modo=modo, cable=cable, volume_fone=volume_fone, disp_voz=disp_voz), encoding="utf-8"
+    )
     return p
+
+
+def test_dispositivo_da_voz_invalido(tmp_path):
+    with pytest.raises(ErroConfig):
+        carregar_config(escrever(tmp_path, disp_voz="tpu"))
 
 
 def test_carrega_config_do_repo():
     c = carregar_config(RAIZ / "config.toml")
     assert c.tecla == "t" and c.modo == 1 and c.volume_fone == 0.3
+    assert c.dispositivo_voz == "cuda"
     assert c.cable == "CABLE Input"
     assert "%" not in str(c.arquivo_kokoro)
     assert c.arquivo_glossario == RAIZ / "glossario.toml"

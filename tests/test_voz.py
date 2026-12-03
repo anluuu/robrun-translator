@@ -43,7 +43,21 @@ def sintetizador():
     from tradutor.voz import Sintetizador
 
     c = carregar_config(RAIZ / "config.toml")
-    return Sintetizador(c.arquivo_kokoro, c.arquivo_vozes, c.voz, c.velocidade)
+    return Sintetizador(c.arquivo_kokoro, c.arquivo_vozes, c.voz, c.velocidade, dispositivo="cuda")
+
+
+@pytest.mark.gpu
+def test_voz_roda_na_gpu(sintetizador):
+    assert sintetizador.provedores[0] == "CUDAExecutionProvider"
+
+
+@pytest.mark.gpu
+def test_voz_na_cpu_quando_pedido():
+    from tradutor.voz import Sintetizador
+
+    c = carregar_config(RAIZ / "config.toml")
+    s = Sintetizador(c.arquivo_kokoro, c.arquivo_vozes, c.voz, c.velocidade, dispositivo="cpu")
+    assert s.provedores == ["CPUExecutionProvider"]
 
 
 @pytest.mark.gpu  # "gpu" = precisa de modelos baixados; o Kokoro roda na CPU

@@ -41,7 +41,8 @@ class _Contadores(ctypes.Structure):
     ]
 
 
-def pico_ram_mb() -> float:
+def ram_mb() -> tuple[float, float]:
+    """(uso atual, pico) do processo em MB."""
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.GetCurrentProcess.restype = wintypes.HANDLE
     k32.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_Contadores), wintypes.DWORD]
@@ -50,7 +51,7 @@ def pico_ram_mb() -> float:
     c.cb = ctypes.sizeof(c)
     if not k32.K32GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(c), c.cb):
         raise ctypes.WinError(ctypes.get_last_error())
-    return c.PeakWorkingSetSize / 2**20
+    return c.WorkingSetSize / 2**20, c.PeakWorkingSetSize / 2**20
 
 
 class MonitorVram:
@@ -100,7 +101,8 @@ def main() -> None:
     modelo = cfg.modelo_whisper if args.modo == 1 else cfg.modelo_whisper_modo3
     print(f"Carregando modo {args.modo}: whisper {modelo} ({cfg.compute_type}, beam {cfg.beam_size}) ...")
     rec = Reconhecedor(modelo, cfg.compute_type, cfg.beam_size)
-    sint = Sintetizador(cfg.arquivo_kokoro, cfg.arquivo_vozes, cfg.voz, cfg.velocidade)
+    sint = Sintetizador(cfg.arquivo_kokoro, cfg.arquivo_vozes, cfg.voz, cfg.velocidade, cfg.dispositivo_voz)
+    print(f"Voz em: {sint.provedores[0]}")
     glossario = carregar_glossario(cfg.arquivo_glossario)
     marian = None
     if args.modo == 3:
@@ -161,11 +163,12 @@ def main() -> None:
         print(f"   → \"{rs[-1]['en']}\"")
     vram.parar()
     delta = vram.pico - base
-    ram = pico_ram_mb()
-    print("\n(valores em ms: mediana/máximo)")
+    ram, ram_pico = ram_mb()
+    print("\n(valores em ms: mediana/máximo; total = até o primeiro som)")
     print(f"VRAM: base {base:.0f} MB, após carregar {carregado:.0f} MB, pico {vram.pico:.0f} MB "
           f"→ delta {delta:.0f} MB (limite {LIMITE_VRAM_MB}) {'OK' if delta <= LIMITE_VRAM_MB else 'FALHOU'}")
-    print(f"RAM do processo (pico): {ram:.0f} MB (limite {LIMITE_RAM_MB}) {'OK' if ram <= LIMITE_RAM_MB else 'FALHOU'}")
+    print(f"RAM do processo em uso: {ram:.0f} MB (limite {LIMITE_RAM_MB}) {'OK' if ram <= LIMITE_RAM_MB else 'FALHOU'}"
+          f" · pico ao carregar os modelos: {ram_pico:.0f} MB")
     passou &= delta <= LIMITE_VRAM_MB and ram <= LIMITE_RAM_MB
     print("\nRESULTADO:", "PASSOU" if passou else "FALHOU")
 

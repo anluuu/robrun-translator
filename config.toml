@@ -16,8 +16,8 @@ cable = 1.0
 fone = 0.3
 
 [reconhecimento]
-modelo_whisper = "large-v3"
-modelo_whisper_modo3 = "large-v3"
+modelo_whisper = "medium"      # decidido no benchmark de 2026-12-03 (large-v3 estourava a VRAM)
+modelo_whisper_modo3 = "medium" # igual ao modo 1 = o mesmo modelo carregado uma vez só
 compute_type = "int8_float16"
 beam_size = 1
 
@@ -26,6 +26,7 @@ arquivo_kokoro = "%LOCALAPPDATA%/tts-robrun/modelos/kokoro/kokoro-v1.0.onnx"
 arquivo_vozes = "%LOCALAPPDATA%/tts-robrun/modelos/kokoro/voices-v1.0.bin"
 voz = "am_michael"        # vozes em inglês americano: am_* (masculinas), af_* (femininas)
 velocidade = 1.0
+dispositivo = "cuda"      # "cuda" = placa de vídeo (~0,2s por frase) · "cpu" = processador (~0,6s, não usa VRAM)
 
 [traducao]
 pasta_marian = "%LOCALAPPDATA%/tts-robrun/modelos/opus-mt-ROMANCE-en-ct2"

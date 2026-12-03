@@ -27,6 +27,7 @@ class Config:
     arquivo_vozes: Path
     voz: str
     velocidade: float
+    dispositivo_voz: str
     pasta_marian: Path
     duracao_minima_s: float
     duracao_maxima_s: float
@@ -61,6 +62,7 @@ def carregar_config(caminho: Path) -> Config:
             arquivo_vozes=_caminho(d["voz"]["arquivo_vozes"], base),
             voz=str(d["voz"]["voz"]),
             velocidade=float(d["voz"]["velocidade"]),
+            dispositivo_voz=str(d["voz"]["dispositivo"]),
             pasta_marian=_caminho(d["traducao"]["pasta_marian"], base),
             duracao_minima_s=float(d["filtros"]["duracao_minima_s"]),
             duracao_maxima_s=float(d["filtros"]["duracao_maxima_s"]),
@@ -72,6 +74,8 @@ def carregar_config(caminho: Path) -> Config:
     except (tomllib.TOMLDecodeError, ValueError) as e:
         raise ErroConfig(f"{caminho.name} inválido: {e}") from e
 
+    if c.dispositivo_voz not in ("cuda", "cpu"):
+        raise ErroConfig(f"voz.dispositivo deve ser \"cuda\" ou \"cpu\" (veio {c.dispositivo_voz!r})")
     if c.modo not in (1, 3):
         raise ErroConfig(f"modo deve ser 1 ou 3 (veio {c.modo})")
     for nome, v in (("cable", c.volume_cable), ("fone", c.volume_fone)):

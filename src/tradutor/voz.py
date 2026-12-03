@@ -33,11 +33,30 @@ def dividir_trechos(texto: str) -> list[str]:
     return trechos
 
 
+OPCOES_CUDA = {
+    # Menos workspace do cuDNN: ~865MB de VRAM em vez de ~1,2GB, custando ~60ms.
+    "arena_extend_strategy": "kSameAsRequested",
+    "cudnn_conv_algo_search": "DEFAULT",
+    "cudnn_conv_use_max_workspace": "0",
+}
+
+
 class Sintetizador:
-    def __init__(self, arquivo_modelo: Path, arquivo_vozes: Path, voz: str, velocidade: float):
+    def __init__(self, arquivo_modelo: Path, arquivo_vozes: Path, voz: str, velocidade: float,
+                 dispositivo: str = "cpu"):
+        import onnxruntime as ort
         from kokoro_onnx import Kokoro
 
-        self._kokoro = Kokoro(str(arquivo_modelo), str(arquivo_vozes))
+        if dispositivo == "cuda":
+            from tradutor.cuda_dlls import preparar_cuda
+
+            preparar_cuda()
+            provedores = [("CUDAExecutionProvider", OPCOES_CUDA), "CPUExecutionProvider"]
+        else:
+            provedores = ["CPUExecutionProvider"]
+        sessao = ort.InferenceSession(str(arquivo_modelo), providers=provedores)
+        self.provedores: list[str] = sessao.get_providers()
+        self._kokoro = Kokoro.from_session(sessao, str(arquivo_vozes))
         self.voz = voz
         self.velocidade = velocidade
 

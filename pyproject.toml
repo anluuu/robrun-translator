@@ -12,7 +12,12 @@ dependencies = [
     "nvidia-cublas-cu12",
     "nvidia-cudnn-cu12==9.*",
     "kokoro-onnx",
-    "onnxruntime",
+    # onnxruntime-gpu 1.22 é a última linha feita para CUDA 12 (a mesma do CTranslate2).
+    # O instalar.ps1 remove o onnxruntime de CPU que o kokoro-onnx puxa.
+    "onnxruntime-gpu==1.22.*",
+    "nvidia-cufft-cu12",
+    "nvidia-cuda-runtime-cu12",
+    "nvidia-curand-cu12",
     "sentencepiece",
     "sounddevice",
     "soundfile",
