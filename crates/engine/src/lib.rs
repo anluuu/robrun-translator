@@ -2,12 +2,16 @@
 
 pub mod asr;
 pub mod audio_types;
+pub mod devices;
 pub mod error;
 pub mod espeak;
 pub mod focus;
 pub mod glossary;
 pub mod keys;
+pub mod output;
 pub mod paths;
+pub mod recorder;
+pub mod resample;
 pub mod runtime;
 pub mod settings;
 pub mod text;
