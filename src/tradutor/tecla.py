@@ -22,22 +22,33 @@ class ControladorTecla:
         ao_apertar: Callable[[], None],
         ao_soltar: Callable[[float], None],
         relogio: Callable[[], float] = time.monotonic,
+        permitido: Callable[[], bool] = lambda: True,
     ):
         self._tecla = tecla.lower()
         self._ao_apertar = ao_apertar
         self._ao_soltar = ao_soltar
         self._relogio = relogio
+        self._permitido = permitido
         self._segurando = False
+        self._bloqueado = False  # apertou fora do jogo: ignora até soltar
         self._listener = None
 
     def evento_apertou(self, nome: str) -> None:
-        if nome.lower() != self._tecla or self._segurando:
+        if nome.lower() != self._tecla or self._segurando or self._bloqueado:
             return  # outra tecla, ou auto-repeat do Windows
+        if not self._permitido():
+            self._bloqueado = True
+            return
         self._segurando = True
         self._ao_apertar()
 
     def evento_soltou(self, nome: str) -> None:
-        if nome.lower() != self._tecla or not self._segurando:
+        if nome.lower() != self._tecla:
+            return
+        if self._bloqueado:
+            self._bloqueado = False
+            return
+        if not self._segurando:
             return
         self._segurando = False
         self._ao_soltar(self._relogio())

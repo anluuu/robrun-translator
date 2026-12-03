@@ -148,7 +148,12 @@ def main(argv: list[str] | None = None) -> int:
         # 200 ms de cauda: o fim da última palavra ainda está chegando do microfone.
         gravador.parar_depois(0.2, lambda audio: pipeline.processar(audio, t))
 
-    tecla = ControladorTecla(cfg.tecla, apertou, soltou)
+    if cfg.so_com_jogo_em_foco:
+        from tradutor.foco import verificador_de_foco
+
+        tecla = ControladorTecla(cfg.tecla, apertou, soltou, permitido=verificador_de_foco(cfg.processo_jogo))
+    else:
+        tecla = ControladorTecla(cfg.tecla, apertou, soltou)
     tecla.iniciar()
     print(f"Pronto. Microfone: {entrada.nome} · jogo: {dispositivos[1].nome} · fone: {dispositivos[2].nome}")
     try:

@@ -56,9 +56,15 @@ def test_carrega_config_do_repo():
     c = carregar_config(RAIZ / "config.toml")
     assert c.tecla == "t" and c.modo == 1 and c.volume_fone == 0.3
     assert c.dispositivo_voz == "cuda"
+    assert c.so_com_jogo_em_foco is True and c.processo_jogo == "ROB RUN.exe"
     assert c.cable == "CABLE Input"
     assert "%" not in str(c.arquivo_kokoro)
     assert c.arquivo_glossario == RAIZ / "glossario.toml"
+
+
+def test_foco_tem_padrao_quando_falta_no_arquivo(tmp_path):
+    c = carregar_config(escrever(tmp_path))
+    assert c.so_com_jogo_em_foco is True and c.processo_jogo == "ROB RUN.exe"
 
 
 def test_caminho_relativo_resolvido_pela_pasta_do_arquivo(tmp_path):

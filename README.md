@@ -6,7 +6,7 @@ Você segura **T**, fala em português e solta. Cerca de meio segundo a um segun
 
 1. Feche o que não precisa (Chrome, Discord, launchers). O tradutor usa ~1,3GB de RAM e ~2GB da placa de vídeo.
 2. Dê dois cliques em **`iniciar.bat`**. Os modelos levam uns 10–30 segundos para carregar. Aparece uma janelinha escura, sempre por cima das outras.
-3. No jogo, **segure T enquanto fala** em português e **solte** no fim da frase.
+3. No jogo, **segure T enquanto fala** em português e **solte** no fim da frase. O T só grava com o Rob Run em primeiro plano: digitando no Discord ou no navegador, nada acontece.
 
 A janelinha mostra:
 - **estado**: pronto / gravando / traduzindo / enviando / ignorado / erro
@@ -36,13 +36,13 @@ No Windows, a **saída de som padrão** deve ser o seu fone (HyperX), **não** o
 ## Personalizar
 
 - **`glossario.toml`**: gírias e callouts, no formato `"como você fala" = "como sai em inglês"`. No modo 3 a troca é exata; no modo 1 serve como dica.
-- **`config.toml`**: tecla, dispositivos, volumes (`fone = 0.3` é o volume no seu fone), voz (`am_michael`, ou vozes `af_*` femininas) e velocidade.
+- **`config.toml`**: tecla, dispositivos, volumes (`fone = 0.3` é o volume no seu fone), voz (`am_michael`, ou vozes `af_*` femininas) e velocidade. Com `so_com_jogo_em_foco = false` o T grava em qualquer janela. Se o jogo mudar o nome do executável, ajuste `processo_jogo`.
 
 Depois de editar qualquer um dos dois, feche e abra o tradutor de novo.
 
 ## Problemas comuns
 
-- **O T não faz nada com o jogo em foco:** feche e abra o `iniciar.bat` com **Executar como administrador**.
+- **O T não faz nada com o jogo em foco:** feche e abra o `iniciar.bat` com **Executar como administrador**. Se ainda assim não funcionar, confira no Gerenciador de Tarefas (aba Detalhes) o nome do executável do jogo e coloque em `processo_jogo`.
 - **"Não achei o dispositivo…":** rode `iniciar.bat --listar-dispositivos` e copie um pedaço do nome certo para o `config.toml`.
 - **"O fone está apontando para o mesmo dispositivo do CABLE":** coloque o nome do seu fone em `dispositivos.fone`.
 - **Aparece "ignorado (fala curta demais)":** segure o T por mais de meio segundo.

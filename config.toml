@@ -4,6 +4,8 @@
 [geral]
 tecla = "t"   # segure para falar em português
 modo = 1      # 1 = tradução direta (mais rápido) · 3 = com glossário
+so_com_jogo_em_foco = true        # o T só grava quando o jogo está em primeiro plano
+processo_jogo = "ROB RUN.exe"
 
 [dispositivos]
 # Basta um pedaço do nome (maiúsculas não importam).

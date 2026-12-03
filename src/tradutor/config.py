@@ -33,6 +33,8 @@ class Config:
     duracao_maxima_s: float
     limite_sem_fala: float
     arquivo_glossario: Path
+    so_com_jogo_em_foco: bool = True
+    processo_jogo: str = "ROB RUN.exe"
 
 
 def _caminho(valor: str, base: Path) -> Path:
@@ -68,6 +70,8 @@ def carregar_config(caminho: Path) -> Config:
             duracao_maxima_s=float(d["filtros"]["duracao_maxima_s"]),
             limite_sem_fala=float(d["filtros"]["limite_sem_fala"]),
             arquivo_glossario=_caminho(d["glossario"]["arquivo"], base),
+            so_com_jogo_em_foco=bool(d["geral"].get("so_com_jogo_em_foco", True)),
+            processo_jogo=str(d["geral"].get("processo_jogo", "ROB RUN.exe")),
         )
     except KeyError as e:
         raise ErroConfig(f"Falta a opção {e} no {caminho.name}") from e
