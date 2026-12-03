@@ -11,24 +11,6 @@ use crate::EngineError;
 use crate::audio_types::Audio;
 
 pub const ASR_RATE: u32 = 16_000;
-/// Silence put between kept speech segments (whisper.cpp does the same in its own VAD path).
-const GAP_BETWEEN_SEGMENTS_S: f32 = 0.1;
-
-/// Keeps only the speech parts. Segments are (start, end) in centiseconds, as whisper's VAD reports.
-fn keep_speech(samples: &[f32], segments_cs: &[(f32, f32)]) -> Vec<f32> {
-    let per_cs = ASR_RATE as f32 / 100.0;
-    let gap = vec![0.0; (GAP_BETWEEN_SEGMENTS_S * ASR_RATE as f32) as usize];
-    let mut out = Vec::new();
-    for (i, &(start, end)) in segments_cs.iter().enumerate() {
-        let a = ((start * per_cs) as usize).min(samples.len());
-        let b = ((end * per_cs) as usize).clamp(a, samples.len());
-        if i > 0 {
-            out.extend_from_slice(&gap);
-        }
-        out.extend_from_slice(&samples[a..b]);
-    }
-    out
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AsrResult {
@@ -36,10 +18,25 @@ pub struct AsrResult {
     pub no_speech_prob: f32,
 }
 
+/// `has_speech` is the VAD verdict (None if VAD failed). No speech → nothing to send.
+fn vad_gate(whisper: AsrResult, has_speech: Option<bool>) -> AsrResult {
+    match has_speech {
+        Some(false) => AsrResult { text: String::new(), no_speech_prob: 1.0 },
+        _ => whisper,
+    }
+}
+
+/// Speech segments as (start, end) in seconds, or None if VAD failed.
+fn speech_segments(vad: &mut WhisperVadContext, samples: &[f32]) -> Option<Vec<(f32, f32)>> {
+    let segments = vad.segments_from_samples(WhisperVadParams::new(), samples).ok()?;
+    Some(segments.map(|s| (s.start / 100.0, s.end / 100.0)).collect())
+}
+
 pub struct Asr {
     state: WhisperState,
-    /// Run here, not through FullParams: whisper-rs calls whisper_full_with_state, which ignores
-    /// the VAD flag, so silence would reach the decoder and come back as "The End".
+    /// Silero VAD, run alongside Whisper as a silence gate (not through FullParams: whisper-rs
+    /// calls whisper_full_with_state, which ignores the VAD flag, so silence came back as
+    /// "The End"). Run in parallel because on CPU it costs 50–160 ms per phrase.
     vad: WhisperVadContext,
 }
 
@@ -59,7 +56,7 @@ impl Asr {
         let state = ctx.create_state().map_err(|e| EngineError::Model(format!("Whisper: {e:?}")))?;
         let mut vp = WhisperVadContextParams::new();
         vp.set_n_threads(2);
-        vp.set_use_gpu(false); // tiny model; keeps the GPU for Whisper and the game
+        vp.set_use_gpu(false); // tiny model; on CUDA whisper.cpp aborts (ggml-backend: leaf_0 cannot run)
         let vad = WhisperVadContext::new(&vad_model.to_string_lossy(), vp)
             .map_err(|e| EngineError::Model(format!("VAD não carregou {}: {e:?}", vad_model.display())))?;
         Ok(Asr { state, vad })
@@ -67,6 +64,18 @@ impl Asr {
 
     pub fn translate(&mut self, audio: &Audio, hint: Option<&str>) -> Result<AsrResult, EngineError> {
         self.run(audio, hint, true)
+    }
+
+    /// Without the VAD step: only for measuring what VAD costs (benchmark --no-vad).
+    pub fn translate_without_vad(&mut self, audio: &Audio, hint: Option<&str>) -> Result<AsrResult, EngineError> {
+        self.run(audio, hint, false)
+    }
+
+    /// Only the VAD step: seconds of speech it finds.
+    pub fn speech_seconds(&mut self, audio: &Audio) -> Result<f32, EngineError> {
+        let segments = speech_segments(&mut self.vad, &audio.samples)
+            .ok_or_else(|| EngineError::Model("VAD falhou".into()))?;
+        Ok(segments.iter().map(|(a, b)| b - a).sum())
     }
 
     /// VAD off here: on noise it would drop everything and the decoder would never run.
@@ -98,60 +107,58 @@ impl Asr {
         if let Some(h) = hint {
             p.set_initial_prompt(h);
         }
-        let speech;
-        let samples: &[f32] = if vad {
-            let segments: Vec<(f32, f32)> = self
-                .vad
-                .segments_from_samples(WhisperVadParams::new(), &audio.samples)
-                .map_err(|e| EngineError::Model(format!("VAD falhou: {e:?}")))?
-                .map(|s| (s.start, s.end))
-                .collect();
-            speech = keep_speech(&audio.samples, &segments);
-            if speech.is_empty() {
-                return Ok(AsrResult { text: String::new(), no_speech_prob: 1.0 });
-            }
-            &speech
-        } else {
-            &audio.samples
-        };
-        self.state.full(p, samples).map_err(|e| EngineError::Model(format!("Whisper falhou: {e:?}")))?;
-
-        let n = self.state.full_n_segments();
-        let mut parts = Vec::new();
-        let mut prob_sum = 0.0;
-        for i in 0..n {
-            if let Some(seg) = self.state.get_segment(i) {
-                parts.push(seg.to_str_lossy().map_err(|e| EngineError::Model(format!("{e:?}")))?.trim().to_string());
-                prob_sum += seg.no_speech_probability();
-            }
-        }
-        let no_speech_prob = if parts.is_empty() { 1.0 } else { prob_sum / parts.len() as f32 };
-        Ok(AsrResult { text: parts.join(" ").trim().to_string(), no_speech_prob })
+        let samples = &audio.samples;
+        let state = &mut self.state;
+        let vad_ctx = &mut self.vad;
+        let (whisper, has_speech) = std::thread::scope(|scope| {
+            let gate = vad.then(|| scope.spawn(move || speech_segments(vad_ctx, samples).map(|s| !s.is_empty())));
+            let whisper = decode(state, p, samples);
+            (whisper, gate.map(|g| g.join().ok().flatten()))
+        });
+        let whisper = whisper?;
+        Ok(match has_speech {
+            Some(verdict) => vad_gate(whisper, verdict),
+            None => whisper,
+        })
     }
+}
+
+fn decode(state: &mut WhisperState, p: FullParams, samples: &[f32]) -> Result<AsrResult, EngineError> {
+    state.full(p, samples).map_err(|e| EngineError::Model(format!("Whisper falhou: {e:?}")))?;
+    let mut parts = Vec::new();
+    let mut prob_sum = 0.0;
+    for i in 0..state.full_n_segments() {
+        if let Some(seg) = state.get_segment(i) {
+            parts.push(seg.to_str_lossy().map_err(|e| EngineError::Model(format!("{e:?}")))?.trim().to_string());
+            prob_sum += seg.no_speech_probability();
+        }
+    }
+    let no_speech_prob = if parts.is_empty() { 1.0 } else { prob_sum / parts.len() as f32 };
+    Ok(AsrResult { text: parts.join(" ").trim().to_string(), no_speech_prob })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn keeps_only_speech_segments_with_a_gap() {
-        let samples: Vec<f32> = (0..32_000).map(|i| i as f32).collect(); // 2 s
-        // 0.10–0.20 s and 1.00–1.05 s
-        let out = keep_speech(&samples, &[(10.0, 20.0), (100.0, 105.0)]);
-        assert_eq!(out.len(), 1600 + 1600 + 800);
-        assert_eq!(out[0], 1600.0);
-        assert_eq!(out[1600], 0.0); // gap
-        assert_eq!(out[3200], 16_000.0);
+    fn heard(text: &str) -> AsrResult {
+        AsrResult { text: text.into(), no_speech_prob: 0.01 }
     }
 
     #[test]
-    fn no_segments_keeps_nothing() {
-        assert!(keep_speech(&[0.1; 16_000], &[]).is_empty());
+    fn no_speech_drops_whatever_whisper_heard() {
+        let r = vad_gate(heard("The End"), Some(false));
+        assert_eq!(r, AsrResult { text: String::new(), no_speech_prob: 1.0 });
     }
 
     #[test]
-    fn segment_past_the_end_is_clamped() {
-        assert_eq!(keep_speech(&[0.1; 1600], &[(5.0, 500.0)]).len(), 800);
+    fn speech_keeps_whisper_text() {
+        assert_eq!(vad_gate(heard("Push now"), Some(true)), heard("Push now"));
+    }
+
+    #[test]
+    fn vad_failure_keeps_whisper_text() {
+        // The text filters still run afterwards; losing a phrase to a VAD hiccup is worse.
+        assert_eq!(vad_gate(heard("Push now"), None), heard("Push now"));
     }
 }

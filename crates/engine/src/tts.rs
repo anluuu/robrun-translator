@@ -1,4 +1,4 @@
-﻿//! English text → speech with Kokoro (ONNX Runtime on CUDA) and espeak-ng phonemes.
+//! English text → speech with Kokoro (ONNX Runtime on CUDA) and espeak-ng phonemes.
 
 use std::collections::HashMap;
 use std::path::Path;

@@ -1,4 +1,4 @@
-﻿//! Playback: the English voice goes to the virtual cable (the game hears it) and to the headset.
+//! Playback: the English voice goes to the virtual cable (the game hears it) and to the headset.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -42,7 +42,7 @@ impl DeviceSink {
             let device = find_device(&name, true)?;
             let config = device
                 .default_output_config()
-                .map_err(|e| EngineError::Device(format!("saÃ­da {name}: {e}")))?;
+                .map_err(|e| EngineError::Device(format!("saída {name}: {e}")))?;
             let rate = config.sample_rate();
             let (prod, cons) = HeapRb::<f32>::new(rate as usize / 2).split();
             let channels = config.channels() as usize;
@@ -51,9 +51,9 @@ impl DeviceSink {
                 SampleFormat::F32 => output_stream::<f32>(&device, &cfg, channels, cons, flag),
                 SampleFormat::I16 => output_stream::<i16>(&device, &cfg, channels, cons, flag),
                 SampleFormat::I32 => output_stream::<i32>(&device, &cfg, channels, cons, flag),
-                other => return Err(EngineError::Device(format!("saÃ­da {name}: formato {other} nÃ£o suportado"))),
+                other => return Err(EngineError::Device(format!("saída {name}: formato {other} não suportado"))),
             }
-            .map_err(|e| EngineError::Device(format!("saÃ­da {name}: {e}")))?;
+            .map_err(|e| EngineError::Device(format!("saída {name}: {e}")))?;
             Ok((stream, (prod, rate)))
         })?;
         Ok(DeviceSink { name: device.to_string(), prod, rate, volume, failed, _stream: stream })
@@ -120,7 +120,7 @@ where
             }
         },
         move |e| {
-            eprintln!("saÃ­da de Ã¡udio: {e}");
+            eprintln!("saída de áudio: {e}");
             failed.store(true, Ordering::Relaxed);
         },
         None,
@@ -171,7 +171,7 @@ impl DualPlayer {
                         warn(format!("CABLE falhou: {e}"));
                     }
                     if let Some(Err(e)) = headset_result {
-                        warn(format!("Fone falhou: {e}. Seguindo sÃ³ no CABLE."));
+                        warn(format!("Fone falhou: {e}. Seguindo só no CABLE."));
                         headset = None;
                     }
                     if let Some(f) = item.on_done {

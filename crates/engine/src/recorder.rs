@@ -1,4 +1,4 @@
-﻿//! Mic capture: the input stream stays open; the talk key only starts and stops keeping samples.
+//! Mic capture: the input stream stays open; the talk key only starts and stops keeping samples.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -70,7 +70,7 @@ impl Recorder {
                 SampleFormat::F32 => input_stream::<f32>(&device, &config.config(), channels, buf.clone()),
                 SampleFormat::I16 => input_stream::<i16>(&device, &config.config(), channels, buf.clone()),
                 SampleFormat::I32 => input_stream::<i32>(&device, &config.config(), channels, buf.clone()),
-                other => return Err(EngineError::Device(format!("microfone {name}: formato {other} nÃ£o suportado"))),
+                other => return Err(EngineError::Device(format!("microfone {name}: formato {other} não suportado"))),
             }
             .map_err(|e| EngineError::Device(format!("microfone {name}: {e}")))?;
             Ok((stream, buf))

@@ -6,4 +6,6 @@
 fn main() {
     println!("cargo:rustc-link-arg=/DELAYLOAD:cublas64_12.dll");
     println!("cargo:rustc-link-lib=delayimp");
+    // LNK4199: binaries that never call whisper (e.g. an empty test harness) have no cuBLAS import.
+    println!("cargo:rustc-link-arg=/IGNORE:4199");
 }

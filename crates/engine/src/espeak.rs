@@ -1,4 +1,4 @@
-﻿//! Minimal espeak-ng binding (loaded at runtime) that reproduces what
+//! Minimal espeak-ng binding (loaded at runtime) that reproduces what
 //! kokoro-onnx gets from `phonemizer.phonemize(text, "en-us",
 //! preserve_punctuation=True, with_stress=True)`.
 //!
