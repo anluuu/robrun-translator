@@ -1,0 +1,174 @@
+//! Talk key: read-only polling of the key state (never sends or suppresses input).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+/// A Windows virtual-key code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Key(pub i32);
+
+impl Key {
+    /// `A`–`Z`, `F1`–`F12`, `Num0`–`Num9` (case-insensitive).
+    pub fn parse(name: &str) -> Option<Key> {
+        let upper = name.trim().to_ascii_uppercase();
+        let b = upper.as_bytes();
+        if b.len() == 1 && b[0].is_ascii_uppercase() {
+            return Some(Key(b[0] as i32)); // VK_A..VK_Z equal ASCII
+        }
+        if let Some(n) = upper.strip_prefix("NUM").and_then(|d| d.parse::<i32>().ok()) {
+            return (0..=9).contains(&n).then_some(Key(0x60 + n)); // VK_NUMPAD0..9
+        }
+        if let Some(n) = upper.strip_prefix('F').and_then(|d| d.parse::<i32>().ok()) {
+            return (1..=12).contains(&n).then_some(Key(0x70 + n - 1)); // VK_F1..F12
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TalkEvent {
+    Pressed,
+    Released(Instant),
+}
+
+/// Turns key-state samples into press/release events, gated by "is the game focused".
+#[derive(Debug, Default)]
+pub struct TalkController {
+    holding: bool,
+    /// Pressed while not allowed (or lost focus while held): ignore until the key is up.
+    blocked: bool,
+}
+
+impl TalkController {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn update(&mut self, key_down: bool, allowed: bool, now: Instant) -> Option<TalkEvent> {
+        if !key_down {
+            self.blocked = false;
+            if self.holding {
+                self.holding = false;
+                return Some(TalkEvent::Released(now));
+            }
+            return None;
+        }
+        if self.blocked {
+            return None;
+        }
+        if self.holding {
+            if !allowed {
+                self.holding = false;
+                self.blocked = true;
+                return Some(TalkEvent::Released(now));
+            }
+            return None;
+        }
+        if allowed {
+            self.holding = true;
+            Some(TalkEvent::Pressed)
+        } else {
+            self.blocked = true;
+            None
+        }
+    }
+}
+
+/// Polls the key every 5 ms on its own thread and reports talk events.
+pub struct KeyPoller {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl KeyPoller {
+    /// `allowed` is only called while the key is down.
+    pub fn spawn(
+        key: Key,
+        mut allowed: impl FnMut() -> bool + Send + 'static,
+        mut on_event: impl FnMut(TalkEvent) + Send + 'static,
+    ) -> KeyPoller {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("talk-key".into())
+            .spawn(move || {
+                let mut controller = TalkController::new();
+                while !stop2.load(Ordering::Relaxed) {
+                    let down = is_key_down(key);
+                    let ok = down && allowed();
+                    if let Some(event) = controller.update(down, ok, Instant::now()) {
+                        on_event(event);
+                    }
+                    std::thread::sleep(POLL_INTERVAL);
+                }
+            })
+            .expect("spawn talk-key thread");
+        KeyPoller { stop, thread: Some(thread) }
+    }
+
+    pub fn stop(mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn is_key_down(key: Key) -> bool {
+    // High bit = currently down. Read-only: no hook, nothing suppressed.
+    let state = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(key.0) };
+    (state as u16 & 0x8000) != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn press_and_release_while_allowed() {
+        let mut c = TalkController::new();
+        let t = Instant::now();
+        assert_eq!(c.update(true, true, t), Some(TalkEvent::Pressed));
+        assert_eq!(c.update(true, true, t), None); // held: no repeat
+        assert!(matches!(c.update(false, true, t), Some(TalkEvent::Released(_))));
+        assert_eq!(c.update(false, true, t), None);
+    }
+
+    #[test]
+    fn press_outside_game_is_ignored_until_key_up() {
+        let mut c = TalkController::new();
+        let t = Instant::now();
+        assert_eq!(c.update(true, false, t), None);
+        assert_eq!(c.update(true, true, t), None); // game focused mid-hold: still ignored
+        assert_eq!(c.update(false, true, t), None);
+        assert_eq!(c.update(true, true, t), Some(TalkEvent::Pressed));
+    }
+
+    #[test]
+    fn losing_focus_while_held_releases_and_blocks() {
+        let mut c = TalkController::new();
+        let t = Instant::now();
+        c.update(true, true, t);
+        assert!(matches!(c.update(true, false, t), Some(TalkEvent::Released(_))));
+        assert_eq!(c.update(true, true, t), None);
+        assert_eq!(c.update(false, true, t), None);
+        assert_eq!(c.update(true, true, t), Some(TalkEvent::Pressed));
+    }
+
+    #[test]
+    fn parses_key_names() {
+        assert_eq!(Key::parse("t"), Some(Key(0x54)));
+        assert_eq!(Key::parse("T"), Some(Key(0x54)));
+        assert_eq!(Key::parse("F6"), Some(Key(0x75)));
+        assert_eq!(Key::parse("f12"), Some(Key(0x7B)));
+        assert_eq!(Key::parse("Num0"), Some(Key(0x60)));
+        assert_eq!(Key::parse("num9"), Some(Key(0x69)));
+        assert_eq!(Key::parse("ctrl+t"), None);
+        assert_eq!(Key::parse("F13"), None);
+        assert_eq!(Key::parse(""), None);
+    }
+}

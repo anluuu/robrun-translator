@@ -74,8 +74,11 @@ impl Settings {
         if !(0.5..=2.0).contains(&self.speed) {
             return bad(format!("speed deve ficar entre 0,5 e 2 (veio {})", self.speed));
         }
-        if self.talk_key.trim().is_empty() {
-            return bad("talk_key não pode ficar vazio".into());
+        if crate::keys::Key::parse(&self.talk_key).is_none() {
+            return bad(format!(
+                "talk_key \"{}\" não é uma tecla válida (use uma letra, F1–F12 ou Num0–Num9)",
+                self.talk_key
+            ));
         }
         Ok(())
     }
@@ -120,6 +123,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let e = Settings::load(&write(&d, "headset_volume = 1.5\n")).unwrap_err();
         assert!(matches!(e, EngineError::Settings(_)), "{e}");
+    }
+
+    #[test]
+    fn invalid_talk_key_is_error() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(matches!(Settings::load(&write(&d, "talk_key = \"ctrl+t\"\n")), Err(EngineError::Settings(_))));
     }
 
     #[test]
