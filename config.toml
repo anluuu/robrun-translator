@@ -1,0 +1,39 @@
+# Configuração do tradutor de voz. Depois de editar, reinicie o programa.
+# Para ver os nomes dos dispositivos: iniciar.bat --listar-dispositivos
+
+[geral]
+tecla = "t"   # segure para falar em português
+modo = 1      # 1 = tradução direta (mais rápido) · 3 = com glossário
+
+[dispositivos]
+# Basta um pedaço do nome (maiúsculas não importam).
+entrada = "fifine"        # seu microfone
+cable = "CABLE Input"     # para onde vai a voz em inglês (o jogo escuta o CABLE Output)
+fone = ""                 # onde você ouve a tradução baixinho; vazio = saída padrão do Windows
+
+[volumes]
+cable = 1.0
+fone = 0.3
+
+[reconhecimento]
+modelo_whisper = "large-v3"
+modelo_whisper_modo3 = "large-v3"
+compute_type = "int8_float16"
+beam_size = 1
+
+[voz]
+arquivo_kokoro = "%LOCALAPPDATA%/tts-robrun/modelos/kokoro/kokoro-v1.0.onnx"
+arquivo_vozes = "%LOCALAPPDATA%/tts-robrun/modelos/kokoro/voices-v1.0.bin"
+voz = "am_michael"        # vozes em inglês americano: am_* (masculinas), af_* (femininas)
+velocidade = 1.0
+
+[traducao]
+pasta_marian = "%LOCALAPPDATA%/tts-robrun/modelos/opus-mt-ROMANCE-en-ct2"
+
+[filtros]
+duracao_minima_s = 0.4    # falas mais curtas que isso são ignoradas
+duracao_maxima_s = 20     # depois disso o resto da fala é ignorado
+limite_sem_fala = 0.6
+
+[glossario]
+arquivo = "glossario.toml"
