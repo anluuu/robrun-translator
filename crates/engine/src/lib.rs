@@ -3,13 +3,16 @@
 pub mod asr;
 pub mod audio_types;
 pub mod error;
-pub mod runtime;
+pub mod espeak;
 pub mod focus;
 pub mod glossary;
 pub mod keys;
 pub mod paths;
+pub mod runtime;
 pub mod settings;
 pub mod text;
+pub mod tts;
+pub mod voices;
 
 pub use error::EngineError;
 pub use glossary::Glossary;
