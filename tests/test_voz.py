@@ -8,6 +8,36 @@ from tradutor.config import carregar_config
 RAIZ = Path(__file__).resolve().parent.parent
 
 
+def test_divide_em_frases_e_virgulas():
+    from tradutor.voz import dividir_trechos
+
+    assert dividir_trechos("Watch out, there are two guys hiding. Wait for me!") == [
+        "Watch out, there are two guys hiding.",
+        "Wait for me!",
+    ]
+
+
+def test_divide_na_virgula_quando_os_dois_lados_tem_3_palavras():
+    from tradutor.voz import dividir_trechos
+
+    assert dividir_trechos("He's low on health, let's push right now") == [
+        "He's low on health,",
+        "let's push right now",
+    ]
+
+
+def test_trecho_curto_junta_com_o_seguinte():
+    from tradutor.voz import dividir_trechos
+
+    assert dividir_trechos("Okay, go left now.") == ["Okay, go left now."]
+
+
+def test_texto_sem_pontuacao_vira_um_trecho():
+    from tradutor.voz import dividir_trechos
+
+    assert dividir_trechos("one enemy left") == ["one enemy left"]
+
+
 @pytest.fixture(scope="module")
 def sintetizador():
     from tradutor.voz import Sintetizador

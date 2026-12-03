@@ -24,15 +24,16 @@ class Reconhecedor:
         self._modelo = WhisperModel(modelo, device=device, compute_type=compute_type)
         self.beam_size = beam_size
 
-    def _rodar(self, audio: Audio, task: str, dica: str | None) -> ResultadoAsr:
+    def _rodar(self, audio: Audio, task: str, dica: str | None, vad: bool = True) -> ResultadoAsr:
         a = reamostrar(audio, TAXA_WHISPER)
         segmentos, _ = self._modelo.transcribe(
             a.amostras,
             language="pt",
             task=task,
             beam_size=self.beam_size,
-            vad_filter=True,
+            vad_filter=vad,
             condition_on_previous_text=False,
+            without_timestamps=True,
             initial_prompt=dica,
         )
         segmentos = list(segmentos)
@@ -49,6 +50,9 @@ class Reconhecedor:
         return self._rodar(audio, "transcribe", dica)
 
     def aquecer(self) -> None:
-        silencio = Audio(np.zeros(TAXA_WHISPER, np.float32), TAXA_WHISPER)
-        self.traduzir(silencio, None)
-        self.transcrever(silencio, None)
+        # Sem VAD: com ele o áudio de aquecimento seria descartado e o decoder nunca rodaria.
+        ruido = Audio((np.random.default_rng(0).standard_normal(TAXA_WHISPER * 2) * 0.01).astype(np.float32),
+                      TAXA_WHISPER)
+        for _ in range(2):
+            self._rodar(ruido, "translate", None, vad=False)
+            self._rodar(ruido, "transcribe", None, vad=False)

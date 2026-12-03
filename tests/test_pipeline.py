@@ -98,6 +98,20 @@ def test_fluxo_feliz_notifica_traduzindo_e_falando_com_latencia():
     assert sint.textos == ["One enemy left"] and len(fila.recebidos) == 1
 
 
+def test_frase_longa_toca_por_trechos_e_notifica_falando_uma_vez():
+    t = TradutorFalso(en="Watch out, there are two guys hiding. Wait for me to get there!")
+    p, notas, sint, fila = montar({1: t, 3: t})
+    p.processar(audio(1.0), 10.0)
+    p.aguardar()
+    p.parar()
+    assert sint.textos == ["Watch out, there are two guys hiding.", "Wait for me to get there!"]
+    assert len(fila.recebidos) == 2
+    falando = [n for n in notas if n.estado == "falando"]
+    assert falando == [
+        Notificacao("falando", en="Watch out, there are two guys hiding. Wait for me to get there!", latencia_ms=800)
+    ]
+
+
 def test_alucinacao_nao_toca():
     t = TradutorFalso(en="Thanks for watching")
     p, notas, sint, fila = montar({1: t, 3: t})

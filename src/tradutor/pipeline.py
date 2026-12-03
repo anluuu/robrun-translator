@@ -9,6 +9,7 @@ from typing import Callable, Literal
 from tradutor.audio_util import Audio
 from tradutor.config import Config
 from tradutor.filtros import curto_demais, motivo_descarte
+from tradutor.voz import dividir_trechos
 
 Estado = Literal["pronto", "gravando", "traduzindo", "falando", "ignorado", "erro"]
 
@@ -78,10 +79,10 @@ class Pipeline:
         if motivo:
             self._notificar(Notificacao("ignorado", pt=r.pt, en=r.en, motivo=motivo))
             return
-        audio_en = self._sint.sintetizar(r.en)
-
         def ao_iniciar() -> None:
             latencia = round((self._relogio() - t_soltou) * 1000)
             self._notificar(Notificacao("falando", pt=r.pt, en=r.en, latencia_ms=latencia))
 
-        self._fila.enfileirar(audio_en, ao_iniciar)
+        # Por trechos: o primeiro já toca enquanto os seguintes são sintetizados.
+        for i, trecho in enumerate(dividir_trechos(r.en)):
+            self._fila.enfileirar(self._sint.sintetizar(trecho), ao_iniciar if i == 0 else None)
