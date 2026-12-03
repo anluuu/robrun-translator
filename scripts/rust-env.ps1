@@ -20,3 +20,6 @@ if (-not $env:CUDAARCHS) { $env:CUDAARCHS = "89" }
 $env:CARGO_TARGET_DIR = "$env:USERPROFILE\.tts-robrun\target"
 # The app normally uses %LOCALAPPDATA%\RobRunTranslator; in dev we use this folder.
 $env:RRT_DATA_DIR = "$env:USERPROFILE\.tts-robrun\rust-data"
+# cudart64_12.dll must be loadable at process start (the installer will put it next to the exe).
+$boot = "$env:RRT_DATA_DIR\boot"
+if (($env:PATH -split ';') -notcontains $boot) { $env:PATH = "$boot;$env:PATH" }

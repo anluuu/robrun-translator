@@ -30,6 +30,9 @@ Get-ChildItem "$site\nvidia\*\bin\*.dll" | ForEach-Object { Copy-IfNewer $_.Full
 foreach ($dll in "cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll") {
     Copy-Item "$cudaBin\$dll" "$data\runtime\$dll" -Force
 }
+# cudart is needed before main() runs, so it goes next to the exe (dev: boot\ is on PATH).
+New-Item -ItemType Directory -Force "$data\boot" | Out-Null
+Copy-Item "$cudaBin\cudart64_12.dll" "$data\boot\cudart64_12.dll" -Force
 
 # espeak-ng
 Copy-IfNewer "$site\espeakng_loader\espeak-ng.dll" "$data\espeak"

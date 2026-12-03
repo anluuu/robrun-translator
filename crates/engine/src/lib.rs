@@ -1,6 +1,9 @@
 //! Rob Run translator engine: speech in Portuguese → English speech on a virtual cable.
 
+pub mod asr;
+pub mod audio_types;
 pub mod error;
+pub mod runtime;
 pub mod focus;
 pub mod glossary;
 pub mod keys;
