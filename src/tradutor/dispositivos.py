@@ -37,6 +37,28 @@ def listar_dispositivos() -> list[Dispositivo]:
     ]
 
 
+def padroes_do_windows() -> tuple[int | None, int | None]:
+    """(entrada, saída) padrão segundo o WASAPI — o que o Windows mostra como padrão."""
+    import sounddevice as sd
+
+    for api in sd.query_hostapis():
+        if api["name"] == "Windows WASAPI":
+            ent, sai = api["default_input_device"], api["default_output_device"]
+            return (ent if ent >= 0 else None, sai if sai >= 0 else None)
+    return (None, None)
+
+
+def checar_fone_diferente_do_cable(cable: Dispositivo, fone: Dispositivo) -> None:
+    """O MME corta nomes em 31 caracteres, então compara pelo prefixo comum."""
+    a, b = cable.nome.lower(), fone.nome.lower()
+    n = min(len(a), len(b))
+    if a[:n] == b[:n]:
+        raise DispositivoNaoEncontrado(
+            f"O fone está apontando para o mesmo dispositivo do CABLE ('{fone.nome}'). "
+            "Coloque o nome do seu fone em dispositivos.fone no config.toml (ex.: \"HyperX\")."
+        )
+
+
 def _prioridade_api(api: str) -> int:
     return ORDEM_API.index(api) if api in ORDEM_API else len(ORDEM_API)
 

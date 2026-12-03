@@ -56,6 +56,14 @@ class ReprodutorDuplo:
             raise erros[0]
 
 
+class ReprodutorMudo:
+    """Para o modo --sem-audio: não toca nada, só marca o início."""
+
+    def tocar(self, audio: Audio, ao_iniciar: Callable[[], None] | None = None) -> None:
+        if ao_iniciar:
+            ao_iniciar()
+
+
 class FilaReproducao:
     def __init__(self, reprodutor, ao_erro: Callable[[Exception], None] | None = None):
         self._reprodutor = reprodutor

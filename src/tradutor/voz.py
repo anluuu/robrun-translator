@@ -54,7 +54,10 @@ class Sintetizador:
             provedores = [("CUDAExecutionProvider", OPCOES_CUDA), "CPUExecutionProvider"]
         else:
             provedores = ["CPUExecutionProvider"]
-        sessao = ort.InferenceSession(str(arquivo_modelo), providers=provedores)
+        ort.set_default_logger_severity(3)  # só erros (os avisos de "Fallback mode" são esperados)
+        opcoes = ort.SessionOptions()
+        opcoes.log_severity_level = 3
+        sessao = ort.InferenceSession(str(arquivo_modelo), sess_options=opcoes, providers=provedores)
         self.provedores: list[str] = sessao.get_providers()
         self._kokoro = Kokoro.from_session(sessao, str(arquivo_vozes))
         self.voz = voz
