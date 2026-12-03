@@ -1,0 +1,12 @@
+[package]
+name = "rrt-engine"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+toml = { version = "0.9", features = ["preserve_order"] }
+
+[dev-dependencies]
+tempfile = "3"

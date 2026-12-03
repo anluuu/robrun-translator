@@ -1,0 +1,130 @@
+//! User settings (`settings.toml` in the data dir).
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::EngineError;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// Hold to talk (Portuguese in, English out).
+    pub talk_key: String,
+    /// The talk key only works while the game window is in the foreground.
+    pub only_when_game_focused: bool,
+    pub game_process: String,
+    /// Device names, matched by a case-insensitive piece of the name. Empty = Windows default.
+    pub mic: String,
+    pub cable: String,
+    pub headset: String,
+    pub cable_volume: f32,
+    pub headset_volume: f32,
+    pub min_speech_s: f32,
+    pub max_speech_s: f32,
+    pub no_speech_threshold: f32,
+    pub voice: String,
+    pub speed: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            talk_key: "T".into(),
+            only_when_game_focused: true,
+            game_process: "ROB RUN.exe".into(),
+            mic: String::new(),
+            cable: "CABLE Input".into(),
+            headset: String::new(),
+            cable_volume: 1.0,
+            headset_volume: 0.3,
+            min_speech_s: 0.4,
+            max_speech_s: 20.0,
+            no_speech_threshold: 0.6,
+            voice: "am_michael".into(),
+            speed: 1.0,
+        }
+    }
+}
+
+impl Settings {
+    /// A missing file gives the defaults; a present one must be valid.
+    pub fn load(path: &Path) -> Result<Settings, EngineError> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
+            Err(e) => return Err(EngineError::Settings(format!("não consegui ler {}: {e}", path.display()))),
+        };
+        let s: Settings = toml::from_str(text.trim_start_matches('\u{feff}'))
+            .map_err(|e| EngineError::Settings(format!("{}: {e}", path.display())))?;
+        s.validate()?;
+        Ok(s)
+    }
+
+    fn validate(&self) -> Result<(), EngineError> {
+        let bad = |msg: String| Err(EngineError::Settings(msg));
+        for (name, v) in [("cable_volume", self.cable_volume), ("headset_volume", self.headset_volume)] {
+            if !(0.0..=1.0).contains(&v) {
+                return bad(format!("{name} deve ficar entre 0 e 1 (veio {v})"));
+            }
+        }
+        if self.cable.trim().is_empty() {
+            return bad("cable não pode ficar vazio: é por onde a voz chega ao jogo".into());
+        }
+        if !(0.5..=2.0).contains(&self.speed) {
+            return bad(format!("speed deve ficar entre 0,5 e 2 (veio {})", self.speed));
+        }
+        if self.talk_key.trim().is_empty() {
+            return bad("talk_key não pode ficar vazio".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(dir: &tempfile::TempDir, body: &str) -> std::path::PathBuf {
+        let p = dir.path().join("settings.toml");
+        std::fs::write(&p, body).unwrap();
+        p
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let s = Settings::load(Path::new("Z:/nope/settings.toml")).unwrap();
+        assert_eq!(s.talk_key, "T");
+        assert_eq!(s.game_process, "ROB RUN.exe");
+        assert_eq!(s.headset_volume, 0.3);
+        assert!(s.only_when_game_focused);
+    }
+
+    #[test]
+    fn partial_file_keeps_other_defaults() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Settings::load(&write(&d, "mic = \"fifine\"\n")).unwrap();
+        assert_eq!(s.mic, "fifine");
+        assert_eq!(s.cable, "CABLE Input");
+    }
+
+    #[test]
+    fn file_with_utf8_bom_loads() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Settings::load(&write(&d, "\u{feff}headset = \"HyperX\"\n")).unwrap();
+        assert_eq!(s.headset, "HyperX");
+    }
+
+    #[test]
+    fn volume_out_of_range_is_error() {
+        let d = tempfile::tempdir().unwrap();
+        let e = Settings::load(&write(&d, "headset_volume = 1.5\n")).unwrap_err();
+        assert!(matches!(e, EngineError::Settings(_)), "{e}");
+    }
+
+    #[test]
+    fn empty_cable_is_error() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(matches!(Settings::load(&write(&d, "cable = \"\"\n")), Err(EngineError::Settings(_))));
+    }
+}
