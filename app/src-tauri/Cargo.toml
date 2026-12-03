@@ -1,0 +1,13 @@
+[package]
+name = "rrt-app"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+rrt-engine = { path = "../../crates/engine" }
+serde = { version = "1", features = ["derive"] }
+# custom-protocol embeds ../ui in the exe, so a plain `cargo build` works without the Tauri CLI.
+tauri = { version = "2", features = ["custom-protocol"] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }

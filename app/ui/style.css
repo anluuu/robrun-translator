@@ -1,0 +1,31 @@
+:root {
+  --bg: #0e1116; --panel: #161b22; --line: #2a3340; --txt: #e6edf3; --dim: #8b97a6;
+  --acc: #ff5c39; --ok: #3fb950; --warn: #d29922; --err: #f85149;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body {
+  background: var(--bg); color: var(--txt);
+  font: 13px/1.45 "Segoe UI", system-ui, sans-serif;
+  display: flex; flex-direction: column; user-select: none;
+}
+.bar {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  background: #0a0d11; border-bottom: 1px solid var(--line); color: var(--txt);
+}
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: none; }
+.dot.ready { background: var(--ok); }
+.dot.busy { background: var(--acc); }
+.dot.loading { background: var(--warn); }
+.dot.error { background: var(--err); }
+main { flex: 1; padding: 8px 12px; display: flex; flex-direction: column; gap: 3px; min-height: 0; }
+.line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.label { color: var(--dim); }
+.sent { color: var(--txt); }
+.warn { color: var(--warn); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fatal { color: var(--err); font-size: 12px; overflow-y: auto; user-select: text; }
+footer { padding: 5px 12px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; }
+.key {
+  font: 11px Consolas, monospace; padding: 1px 6px; border-radius: 4px;
+  background: #0a0d11; border: 1px solid var(--line); color: var(--dim);
+}

@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The main window listens to engine events and tells the engine the UI is ready.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

@@ -61,3 +61,14 @@ Depois de editar qualquer um dos dois, feche e abra o tradutor de novo.
 - Medir: `python scripts\benchmark.py --modo 1` (ou `--loop` para jogar com a carga ativa).
 - Processar um arquivo: `iniciar.bat --wav arquivo.wav [--sem-audio]`.
 - Design e plano: `docs/superpowers/`.
+
+## Versão Rust (em desenvolvimento)
+
+Um `.exe` só, para compartilhar com os amigos (por enquanto só placas NVIDIA). Ainda sem instalador; para rodar aqui:
+
+1. Uma vez: `. .\scripts\rust-env.ps1` e depois `.\scripts\rust-dev-setup.ps1`. Copia modelos e DLLs da instalação Python para `%USERPROFILE%\.tts-robrun\rust-data` (~3,8GB).
+2. Compilar: `. .\scripts\rust-env.ps1; cargo build -p rrt-app --release` (a primeira vez demora; o CUDA Toolkit 12.9, o CMake e o LLVM precisam estar instalados).
+3. Abrir: `iniciar-rust.bat`. A janelinha mostra "carregando modelos…" e depois "pronto"; segure T no Rob Run.
+4. Dispositivos e tecla: `rust-data\settings.toml` (`mic`, `cable`, `headset`: um pedaço do nome; vazio = padrão do Windows). Se algo estiver errado, a janela mostra o erro e a lista de nomes disponíveis.
+
+Testes: `cargo test -p rrt-engine` (rápidos) e `cargo test -p rrt-engine -- --ignored --test-threads=1` (GPU e fone; nunca abrem o CABLE). Medir: `cargo run -p rrt-engine --release --bin benchmark`.
