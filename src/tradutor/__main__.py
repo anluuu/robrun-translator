@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     from tradutor.cuda_dlls import preparar_cuda
 
     preparar_cuda()
-    from tradutor.audio_saida import FilaReproducao, ReprodutorDuplo, ReprodutorMudo
+    from tradutor.audio_saida import FilaReproducao, ReprodutorMudo, abrir_reprodutor
     from tradutor.glossario import carregar_glossario
     from tradutor.pipeline import Notificacao, Pipeline
     from tradutor.reconhecimento import Reconhecedor
@@ -66,26 +66,41 @@ def main(argv: list[str] | None = None) -> int:
     from tradutor.voz import Sintetizador
 
     print("Carregando modelos (uns 10–30 segundos)…")
-    glossario = carregar_glossario(cfg.arquivo_glossario)
-    rec1 = Reconhecedor(cfg.modelo_whisper, cfg.compute_type, cfg.beam_size)
-    rec3 = rec1 if cfg.modelo_whisper_modo3 == cfg.modelo_whisper else Reconhecedor(
-        cfg.modelo_whisper_modo3, cfg.compute_type, cfg.beam_size)
-    tradutores = {1: TradutorDireto(rec1, glossario)}
-    if (cfg.pasta_marian / "model.bin").exists():
-        tradutores[3] = TradutorMarian(rec3, glossario, MotorMarian(cfg.pasta_marian))
-    else:
-        print(f"[aviso] Modo 3 indisponível: não achei o tradutor em {cfg.pasta_marian}")
-    sint = Sintetizador(cfg.arquivo_kokoro, cfg.arquivo_vozes, cfg.voz, cfg.velocidade, cfg.dispositivo_voz)
-    rec1.aquecer()
-    if rec3 is not rec1:
-        rec3.aquecer()
-    sint.aquecer()
+    try:
+        glossario = carregar_glossario(cfg.arquivo_glossario)
+        rec1 = Reconhecedor(cfg.modelo_whisper, cfg.compute_type, cfg.beam_size)
+        rec3 = rec1 if cfg.modelo_whisper_modo3 == cfg.modelo_whisper else Reconhecedor(
+            cfg.modelo_whisper_modo3, cfg.compute_type, cfg.beam_size)
+        tradutores = {1: TradutorDireto(rec1, glossario)}
+        if (cfg.pasta_marian / "model.bin").exists():
+            tradutores[3] = TradutorMarian(rec3, glossario, MotorMarian(cfg.pasta_marian))
+        else:
+            print(f"[aviso] Modo 3 indisponível: não achei o tradutor em {cfg.pasta_marian}")
+        sint = Sintetizador(cfg.arquivo_kokoro, cfg.arquivo_vozes, cfg.voz, cfg.velocidade, cfg.dispositivo_voz)
+        rec1.aquecer()
+        if rec3 is not rec1:
+            rec3.aquecer()
+        sint.aquecer()
+    except Exception as e:  # noqa: BLE001 - mensagem clara em vez de traceback
+        print(f"\n[ERRO] Não consegui carregar os modelos: {e}\n\n"
+              "Se é a primeira vez, rode  scripts\\baixar_modelos.ps1  (precisa de internet).")
+        return 1
+
+    # Avisos (ex.: fone falhou) vão para o console até a janela existir; depois, para a janela.
+    destino_aviso = {"f": lambda txt: print(f"[aviso] {txt}")}
+
+    def avisar(txt: str) -> None:
+        destino_aviso["f"](txt)
 
     if dispositivos is None:
         reprodutor = ReprodutorMudo()
     else:
         _, cable, fone = dispositivos
-        reprodutor = ReprodutorDuplo(cable, fone, cfg.volume_cable, cfg.volume_fone)
+        try:
+            reprodutor = abrir_reprodutor(cable, fone, cfg.volume_cable, cfg.volume_fone, ao_aviso=avisar)
+        except Exception as e:  # noqa: BLE001
+            print(f"\n[ERRO] Não consegui abrir o CABLE ('{cable.nome}'): {e}")
+            return 1
 
     if args.wav:
         import numpy as np
@@ -100,6 +115,7 @@ def main(argv: list[str] | None = None) -> int:
         pipeline.aguardar()
         pipeline.parar()
         fila.parar()
+        reprodutor.fechar()
         return 0
 
     from tradutor.gravador import Gravador
@@ -116,6 +132,7 @@ def main(argv: list[str] | None = None) -> int:
         pipeline.modo = modo
 
     janela = Janela(cfg.modo if cfg.modo in tradutores else 1, trocar_modo, cfg.tecla)
+    destino_aviso["f"] = lambda txt: janela.notificar(Notificacao("erro", motivo=txt))
     fila = FilaReproducao(reprodutor, ao_erro=lambda e: janela.notificar(Notificacao("erro", motivo=str(e))))
     pipeline = Pipeline(tradutores, sint, fila, cfg, janela.notificar)
     pipeline.modo = cfg.modo if cfg.modo in tradutores else 1
@@ -124,10 +141,12 @@ def main(argv: list[str] | None = None) -> int:
 
     def apertou() -> None:
         gravador.iniciar()
-        janela.notificar(Notificacao("gravando"))
+        janela.marcar_gravando(True)
 
     def soltou(t: float) -> None:
-        pipeline.processar(gravador.parar(), t)
+        janela.marcar_gravando(False)
+        # 200 ms de cauda: o fim da última palavra ainda está chegando do microfone.
+        gravador.parar_depois(0.2, lambda audio: pipeline.processar(audio, t))
 
     tecla = ControladorTecla(cfg.tecla, apertou, soltou)
     tecla.iniciar()
@@ -139,6 +158,7 @@ def main(argv: list[str] | None = None) -> int:
         gravador.fechar()
         pipeline.parar()
         fila.parar()
+        reprodutor.fechar()
     return 0
 
 

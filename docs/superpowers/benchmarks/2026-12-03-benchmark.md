@@ -11,6 +11,7 @@ Metas: ≤1200 ms (frases curta/média), ≤1500 ms (longa), delta de VRAM ≤25
 | large-v3 + voz GPU | 739/753 | 755/797 | 1172/1244 | **2647** | 1377 | ❌ VRAM |
 | **medium + voz GPU (modo 1)** | **498/587** | **558/619** | **877/907** | **2138** | **1334** | ✅ |
 | medium + voz GPU (modo 3, Marian) | 580/694 | 692/767 | 1023/1062 | 1898 | 1430 | ✅ |
+| medium + voz CPU (pedido na revisão) | 927/951 | 933/946 | 1716/1726 | 1248 | 1326 | ❌ longa (plano B se o FPS cair) |
 
 Experimentos sem efeito: `compute_type="int8"` (igual a `int8_float16`) e threads do onnxruntime para o Kokoro na CPU.
 Ganhos aplicados: `without_timestamps=True` (−100 ms no Whisper), aquecimento sem VAD, voz por trechos, voz na GPU com workspace do cuDNN reduzido (+865 MB em vez de +1,2 GB).

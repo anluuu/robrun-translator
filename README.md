@@ -46,12 +46,17 @@ Depois de editar qualquer um dos dois, feche e abra o tradutor de novo.
 - **"Não achei o dispositivo…":** rode `iniciar.bat --listar-dispositivos` e copie um pedaço do nome certo para o `config.toml`.
 - **"O fone está apontando para o mesmo dispositivo do CABLE":** coloque o nome do seu fone em `dispositivos.fone`.
 - **Aparece "ignorado (fala curta demais)":** segure o T por mais de meio segundo.
+- **"Não consegui carregar os modelos":** rode `scripts\baixar_modelos.ps1` com internet.
+- **Mudei o fone/microfone de porta USB:** feche e abra o tradutor; ele só enxerga os dispositivos na hora em que abre.
 - **O FPS caiu:** em `config.toml`, mude `[voz] dispositivo = "cpu"`. A voz fica ~0,4s mais lenta, mas libera ~0,9GB da placa de vídeo.
 
 ## Para desenvolvedores
 
-- Instalação: `scripts\instalar.ps1` cria o ambiente em `%LOCALAPPDATA%\tts-robrun\venv`. Os modelos ficam em `%LOCALAPPDATA%\tts-robrun\modelos` e `...\hf`, fora do OneDrive.
-- Modelos: `scripts\baixar_kokoro.ps1`, `scripts\converter_marian.ps1`. O Whisper é baixado na primeira execução.
+- Instalação do zero (precisa de Python 3.12 e internet):
+  1. `scripts\instalar.ps1`: cria o ambiente em `%LOCALAPPDATA%\tts-robrun\venv`.
+  2. `scripts\baixar_modelos.ps1`: baixa a voz, o Whisper e o tradutor do modo 3 (~2GB).
+
+  Os modelos ficam em `%LOCALAPPDATA%\tts-robrun\modelos` e `...\hf`, fora do OneDrive. O `iniciar.bat` roda offline e não baixa nada sozinho.
 - Testes: `pytest` (rápidos) e `pytest -m gpu` (precisam da GPU e dos modelos).
 - Medir: `python scripts\benchmark.py --modo 1` (ou `--loop` para jogar com a carga ativa).
 - Processar um arquivo: `iniciar.bat --wav arquivo.wav [--sem-audio]`.

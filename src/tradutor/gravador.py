@@ -54,6 +54,15 @@ class Gravador:
             self._blocos, self._total = [], 0
             self._gravando = True
 
+    def parar_depois(self, cauda_s: float, entregar) -> None:
+        """Continua gravando por `cauda_s` (para não cortar a última sílaba) e entrega o áudio.
+
+        Não bloqueia: roda num timer, porque o callback do teclado precisa voltar rápido.
+        """
+        t = threading.Timer(cauda_s, lambda: entregar(self.parar()))
+        t.daemon = True
+        t.start()
+
     def parar(self) -> Audio:
         with self._trava:
             self._gravando = False

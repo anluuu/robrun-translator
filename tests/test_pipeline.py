@@ -49,10 +49,12 @@ class FilaFalsa:
     def __init__(self):
         self.recebidos = []
 
-    def enfileirar(self, a, ao_iniciar=None):
+    def enfileirar(self, a, ao_iniciar=None, ao_terminar=None):
         self.recebidos.append(a)
         if ao_iniciar:
             ao_iniciar()
+        if ao_terminar:
+            ao_terminar()
 
     def aguardar(self):
         pass
@@ -81,7 +83,7 @@ def test_gravacao_curta_e_ignorada_sem_chamar_tradutor():
     p.processar(audio(0.2), 10.0)
     p.aguardar()
     p.parar()
-    assert notas == [Notificacao("ignorado", motivo="curto")]
+    assert notas == [Notificacao("ignorado", motivo="curto"), Notificacao("pronto")]
     assert t.chamadas == [] and fila.recebidos == []
 
 
@@ -94,6 +96,7 @@ def test_fluxo_feliz_notifica_traduzindo_e_falando_com_latencia():
     assert notas == [
         Notificacao("traduzindo"),
         Notificacao("falando", pt=None, en="One enemy left", latencia_ms=800),
+        Notificacao("pronto"),
     ]
     assert sint.textos == ["One enemy left"] and len(fila.recebidos) == 1
 
@@ -118,18 +121,19 @@ def test_alucinacao_nao_toca():
     p.processar(audio(1.0), 10.0)
     p.aguardar()
     p.parar()
-    assert notas[-1] == Notificacao("ignorado", en="Thanks for watching", motivo="alucinacao")
+    assert notas[-2:] == [Notificacao("ignorado", en="Thanks for watching", motivo="alucinacao"), Notificacao("pronto")]
     assert sint.textos == [] and fila.recebidos == []
 
 
 def test_frases_saem_em_ordem():
     t = TradutorFalso(en=None, atraso=0.05)
-    p, _, sint, _ = montar({1: t, 3: t})
+    p, notas, sint, _ = montar({1: t, 3: t})
     for marca in (1.0, 2.0, 3.0):
         p.processar(audio(1.0, marca), 10.0)
     p.aguardar()
     p.parar()
     assert sint.textos == ["frase 1", "frase 2", "frase 3"]
+    assert [n.estado for n in notas].count("pronto") == 1 and notas[-1] == Notificacao("pronto")
 
 
 def test_modo_capturado_no_momento_do_soltar():
@@ -150,4 +154,14 @@ def test_erro_no_tradutor_nao_mata_worker():
     p.aguardar()
     p.parar()
     assert Notificacao("erro", motivo="falhou") in notas
-    assert notas[-1].estado == "falando"
+    assert [n.estado for n in notas][-2:] == ["falando", "pronto"]
+
+
+def test_traducao_vazia_e_ignorada_e_volta_ao_pronto():
+    t = TradutorFalso(en="", pt="algo em portugues")
+    p, notas, sint, fila = montar({1: t, 3: t})
+    p.processar(audio(1.0), 10.0)
+    p.aguardar()
+    p.parar()
+    assert notas[-2:] == [Notificacao("ignorado", pt="algo em portugues", en="", motivo="vazio"), Notificacao("pronto")]
+    assert sint.textos == [] and fila.recebidos == []

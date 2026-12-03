@@ -31,11 +31,31 @@ MOTIVOS = {
 FUNDO, TEXTO, APAGADO = "#1d2026", "#e8eaed", "#9aa0aa"
 
 
+class EstadoTela:
+    """Qual estado mostrar: enquanto a tecla está apertada, 'gravando' ganha de tudo."""
+
+    def __init__(self):
+        self._gravando = False
+        self._ultimo = "pronto"
+
+    def gravando(self, ativo: bool) -> None:
+        self._gravando = ativo
+
+    def aplicar(self, n: Notificacao) -> None:
+        self._ultimo = n.estado
+
+    @property
+    def rotulo(self) -> str:
+        return "gravando" if self._gravando else self._ultimo
+
+
 class Janela:
     def __init__(self, modo_inicial: int, ao_trocar_modo: Callable[[int], None], tecla: str = "t"):
-        self._fila: queue.Queue[Notificacao] = queue.Queue()
+        self._fila: queue.Queue[Notificacao | bool] = queue.Queue()
         self._ao_trocar_modo = ao_trocar_modo
         self._tecla = tecla.upper()
+        self._tela = EstadoTela()
+        self._detalhe: tuple[str, str] = ("pronto", "")
 
         r = self.raiz = tk.Tk()
         r.title("Tradutor PT→EN")
@@ -79,21 +99,39 @@ class Janela:
         """Pode ser chamado de qualquer thread."""
         self._fila.put(n)
 
+    def marcar_gravando(self, ativo: bool) -> None:
+        """Pode ser chamado de qualquer thread (ex.: o listener do teclado)."""
+        self._fila.put(ativo)
+
     def _consumir(self) -> None:
         try:
             while True:
-                self._mostrar(self._fila.get_nowait())
+                item = self._fila.get_nowait()
+                if isinstance(item, bool):
+                    self._tela.gravando(item)
+                    self._desenhar_estado()
+                else:
+                    self._mostrar(item)
         except queue.Empty:
             pass
         self.raiz.after(50, self._consumir)
 
+    def _desenhar_estado(self) -> None:
+        estado = self._tela.rotulo
+        texto = TEXTOS[estado].replace("T ", f"{self._tecla} ")
+        if estado == self._detalhe[0] and self._detalhe[1]:
+            texto += self._detalhe[1]
+        self._estado.configure(text=texto, bg=CORES[estado])
+
     def _mostrar(self, n: Notificacao) -> None:
-        texto = TEXTOS[n.estado].replace("T ", f"{self._tecla} ")
+        self._tela.aplicar(n)
+        detalhe = ""
         if n.estado == "ignorado" and n.motivo:
-            texto += f" ({MOTIVOS.get(n.motivo, n.motivo)})"
+            detalhe = f" ({MOTIVOS.get(n.motivo, n.motivo)})"
         if n.estado == "erro" and n.motivo:
-            texto += f": {n.motivo[:80]}"
-        self._estado.configure(text=texto, bg=CORES[n.estado])
+            detalhe = f": {n.motivo[:80]}"
+        self._detalhe = (n.estado, detalhe)
+        self._desenhar_estado()
 
         if n.estado in ("falando", "ignorado"):
             if n.pt is not None:
