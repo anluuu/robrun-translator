@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tradutor"
+version = "0.1.0"
+description = "Tradutor de voz PT→EN local para o chat de voz do Rob Run"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "faster-whisper",
+    "nvidia-cublas-cu12",
+    "nvidia-cudnn-cu12==9.*",
+    "kokoro-onnx",
+    "onnxruntime",
+    "sentencepiece",
+    "sounddevice",
+    "soundfile",
+    "soxr",
+    "numpy",
+    "pynput",
+    "nvidia-ml-py",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = ["gpu: precisa da GPU e dos modelos baixados"]
+addopts = "-m 'not gpu'"
