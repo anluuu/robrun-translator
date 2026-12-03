@@ -53,10 +53,10 @@ Depois de editar qualquer um dos dois, feche e abra o tradutor de novo.
 ## Para desenvolvedores
 
 - Instalação do zero (precisa de Python 3.12 e internet):
-  1. `scripts\instalar.ps1`: cria o ambiente em `%LOCALAPPDATA%\tts-robrun\venv`.
+  1. `scripts\instalar.ps1`: cria o ambiente em `%USERPROFILE%\.tts-robrun\venv`.
   2. `scripts\baixar_modelos.ps1`: baixa a voz, o Whisper e o tradutor do modo 3 (~2GB).
 
-  Os modelos ficam em `%LOCALAPPDATA%\tts-robrun\modelos` e `...\hf`, fora do OneDrive. O `iniciar.bat` roda offline e não baixa nada sozinho.
+  Os modelos ficam em `%USERPROFILE%\.tts-robrun\modelos` e `...\hf`, fora do OneDrive e fora do AppData (apps da Microsoft Store, como o Claude, enxergam o AppData de um jeito próprio). O `iniciar.bat` roda offline e não baixa nada sozinho.
 - Testes: `pytest` (rápidos) e `pytest -m gpu` (precisam da GPU e dos modelos).
 - Medir: `python scripts\benchmark.py --modo 1` (ou `--loop` para jogar com a carga ativa).
 - Processar um arquivo: `iniciar.bat --wav arquivo.wav [--sem-audio]`.

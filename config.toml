@@ -22,14 +22,14 @@ compute_type = "int8_float16"
 beam_size = 1
 
 [voz]
-arquivo_kokoro = "%LOCALAPPDATA%/tts-robrun/modelos/kokoro/kokoro-v1.0.onnx"
-arquivo_vozes = "%LOCALAPPDATA%/tts-robrun/modelos/kokoro/voices-v1.0.bin"
+arquivo_kokoro = "%USERPROFILE%/.tts-robrun/modelos/kokoro/kokoro-v1.0.onnx"
+arquivo_vozes = "%USERPROFILE%/.tts-robrun/modelos/kokoro/voices-v1.0.bin"
 voz = "am_michael"        # vozes em inglês americano: am_* (masculinas), af_* (femininas)
 velocidade = 1.0
 dispositivo = "cuda"      # "cuda" = placa de vídeo (~0,2s por frase) · "cpu" = processador (~0,6s, não usa VRAM)
 
 [traducao]
-pasta_marian = "%LOCALAPPDATA%/tts-robrun/modelos/opus-mt-ROMANCE-en-ct2"
+pasta_marian = "%USERPROFILE%/.tts-robrun/modelos/opus-mt-ROMANCE-en-ct2"
 
 [filtros]
 duracao_minima_s = 0.4    # falas mais curtas que isso são ignoradas

@@ -1,7 +1,7 @@
 # Cria o ambiente Python do tradutor fora do OneDrive e instala as dependências.
 # Depois rode scripts\baixar_modelos.ps1 para baixar os modelos.
 $ErrorActionPreference = 'Stop'
-$base = Join-Path $env:LOCALAPPDATA 'tts-robrun'
+$base = Join-Path $env:USERPROFILE '.tts-robrun'
 $venv = Join-Path $base 'venv'
 $projeto = Split-Path -Parent $PSScriptRoot
 

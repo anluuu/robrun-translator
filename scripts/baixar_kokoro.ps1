@@ -1,6 +1,6 @@
 # Baixa o modelo e as vozes do Kokoro (kokoro-onnx) para fora do OneDrive.
 $ErrorActionPreference = 'Stop'
-$destino = Join-Path $env:LOCALAPPDATA 'tts-robrun\modelos\kokoro'
+$destino = Join-Path $env:USERPROFILE '.tts-robrun\modelos\kokoro'
 $url = 'https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0'
 New-Item -ItemType Directory -Force $destino | Out-Null
 foreach ($arquivo in 'kokoro-v1.0.onnx', 'voices-v1.0.bin') {

@@ -1,7 +1,7 @@
 # Baixa tudo o que o tradutor precisa (rode uma vez, com internet, depois do instalar.ps1):
 # voz Kokoro (~340MB), Whisper (~1,5GB) e o tradutor do modo 3 (~80MB, convertido localmente).
 $ErrorActionPreference = 'Stop'
-$base = Join-Path $env:LOCALAPPDATA 'tts-robrun'
+$base = Join-Path $env:USERPROFILE '.tts-robrun'
 $py = Join-Path $base 'venv\Scripts\python.exe'
 if (-not (Test-Path $py)) { throw "Rode scripts\instalar.ps1 primeiro." }
 
