@@ -10,6 +10,7 @@ pub mod glossary;
 pub mod keys;
 pub mod output;
 pub mod paths;
+pub mod pipeline;
 pub mod recorder;
 pub mod resample;
 pub mod runtime;
