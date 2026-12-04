@@ -69,6 +69,7 @@ Um `.exe` só, para compartilhar com os amigos (por enquanto só placas NVIDIA).
 1. Uma vez: `. .\scripts\rust-env.ps1` e depois `.\scripts\rust-dev-setup.ps1`. Copia modelos e DLLs da instalação Python para `%USERPROFILE%\.tts-robrun\rust-data` (~3,8GB).
 2. Compilar: `. .\scripts\rust-env.ps1; cargo build -p rrt-app --release` (a primeira vez demora; o CUDA Toolkit 12.9, o CMake e o LLVM precisam estar instalados).
 3. Abrir: `iniciar-rust.bat`. A janelinha mostra "carregando modelos…" e depois "pronto"; segure T no Rob Run.
-4. Dispositivos e tecla: `rust-data\settings.toml` (`mic`, `cable`, `headset`: um pedaço do nome; vazio = padrão do Windows). Se algo estiver errado, a janela mostra o erro e a lista de nomes disponíveis.
+4. Dispositivos e teclas: `rust-data\settings.toml` (`mic`, `cable`, `headset`: um pedaço do nome; vazio = padrão do Windows; `talk_key`, padrão T; `profile_key`, padrão F6). Se algo estiver errado, a janela mostra o erro e a lista de nomes disponíveis.
+5. Perfis de voz: clique num perfil na janela ou aperte **F6** no jogo para passar ao próximo. Em "✎ ajustar efeitos" dá para trocar a voz, a velocidade, o tom e os efeitos (robô, rádio, eco, megafone). "▶ Ouvir" e "🎤 Testar com minha voz" (segure o botão e fale) tocam **só no fone**. Os perfis ficam em `rust-data\profiles.toml`.
 
 Testes: `cargo test -p rrt-engine` (rápidos) e `cargo test -p rrt-engine -- --ignored --test-threads=1` (GPU e fone; nunca abrem o CABLE). Medir: `cargo run -p rrt-engine --release --bin benchmark`.
