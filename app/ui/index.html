@@ -7,16 +7,20 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <div class="bar"><span id="dot" class="dot loading"></span><span id="state">carregando modelos…</span></div>
+  <div class="bar">
+    <span id="dot" class="dot loading"></span><span id="state" class="state">carregando modelos…</span>
+    <span id="focus" class="focus"></span><span class="grow"></span>
+    <a id="gear" class="link gear" title="Configurar">⚙</a>
+  </div>
 
   <main id="home">
     <div id="translation" class="card row toggle" role="switch" aria-checked="true">
       <span class="sw"></span>
       <div class="grow">Tradução PT→EN<br><span id="translation-sub" class="muted small"></span></div>
-      <span class="key">T</span>
+      <span class="key" data-key="talk_key">T</span>
     </div>
     <section>
-      <div class="title">Perfil <span class="key">F6</span><span class="grow"></span><a id="edit" class="link">✎ ajustar efeitos</a></div>
+      <div class="title">Perfil <span class="key" data-key="profile_key">F6</span><span class="grow"></span><a id="edit" class="link">✎ ajustar efeitos</a></div>
       <div id="profiles" class="profiles"></div>
     </section>
     <section>
@@ -52,9 +56,49 @@
     <div class="muted small">Testar e Ouvir tocam só no seu fone, nunca no jogo.</div>
   </main>
 
+  <main id="settings" hidden>
+    <div class="drawer-head"><a id="settings-back" class="link">← voltar</a><span class="grow"></span><span>Configurar</span></div>
+    <div class="card">
+      <div class="title">Dispositivos<span class="grow"></span><span id="s-swapping" class="swapping" hidden>trocando…</span></div>
+      <label class="field"><span>Microfone</span><select id="s-mic" data-device="mic"></select></label>
+      <label class="field"><span>Saída para o jogo (CABLE)</span><select id="s-cable" data-device="cable"></select></label>
+      <label class="field"><span>Fone</span><select id="s-headset" data-device="headset"></select></label>
+      <div class="slider"><span>Volume no jogo</span><input id="s-cable-volume" type="range" min="0" max="100" step="5"><span id="s-cable-volume-v" class="value"></span></div>
+      <div class="slider"><span>Volume no fone</span><input id="s-headset-volume" type="range" min="0" max="100" step="5"><span id="s-headset-volume-v" class="value"></span></div>
+      <div id="s-monitor" class="row toggle check" role="switch"><span class="sw"></span><span class="grow">Ouvir minha voz ao vivo no fone</span></div>
+    </div>
+    <div class="card">
+      <div class="title">Teclas</div>
+      <div class="field"><span>Falar</span><span id="s-talk_key"></span></div>
+      <div class="field"><span>Trocar perfil</span><span id="s-profile_key"></span></div>
+      <div class="field"><span>Chamar esta janela</span><span id="s-summon_key"></span></div>
+      <div id="s-keys-msg" class="muted small">clique numa tecla para trocar</div>
+    </div>
+    <div class="card">
+      <div class="title">Jogo</div>
+      <div id="s-focus-only" class="row toggle check" role="switch"><span class="sw"></span><span class="grow">Teclas só com o jogo em foco</span></div>
+      <label class="field"><span>Executável do jogo</span><input id="s-process" spellcheck="false"></label>
+    </div>
+    <div class="card">
+      <div class="title">Glossário</div>
+      <div class="muted small">como eu falo → como sai em inglês</div>
+      <div id="glossary" class="glossary"></div>
+      <a id="g-add" class="link">＋ adicionar</a>
+    </div>
+    <div class="card">
+      <div class="title">Avançado</div>
+      <label class="field"><span>Fala mínima (s)</span><input id="s-min" type="number" min="0.1" max="2" step="0.05" data-setting="min_speech_s"></label>
+      <div class="muted small hint">Falas mais curtas são ignoradas (um toque sem querer no T).</div>
+      <label class="field"><span>Limite de gravação (s)</span><input id="s-max" type="number" min="5" max="60" step="1" data-setting="max_speech_s"></label>
+      <div class="muted small hint">Segurar o T por mais tempo corta a gravação aí.</div>
+      <label class="field"><span>Sensibilidade a "sem fala"</span><input id="s-nospeech" type="number" min="0.1" max="0.95" step="0.05" data-setting="no_speech_threshold"></label>
+      <div class="muted small hint">Mais alto descarta menos coisa como ruído; mais baixo, mais.</div>
+    </div>
+  </main>
+
   <div id="warn" class="warn" hidden></div>
   <div id="fatal" class="fatal" hidden></div>
-  <footer>segure <span class="key">T</span> no Rob Run · <span class="key">F6</span> troca o perfil</footer>
+  <footer>segure <span class="key" data-key="talk_key">T</span> no Rob Run · <span class="key" data-key="profile_key">F6</span> troca o perfil · <span class="key" data-key="summon_key">F7</span> chama esta janela</footer>
   <script src="main.js"></script>
 </body>
 </html>

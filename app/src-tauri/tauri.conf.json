@@ -14,8 +14,23 @@
         "title": "Tradutor Rob Run",
         "width": 380,
         "height": 300,
-        "alwaysOnTop": true,
+        "alwaysOnTop": false,
         "resizable": false
+      },
+      {
+        "label": "overlay",
+        "title": "Tradutor Rob Run — status",
+        "url": "overlay.html",
+        "width": 320,
+        "height": 48,
+        "visible": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "resizable": false,
+        "shadow": false
       }
     ],
     "security": {

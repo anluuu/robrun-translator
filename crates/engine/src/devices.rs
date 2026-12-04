@@ -117,6 +117,10 @@ pub fn resolve_all(
 ) -> Result<Devices, EngineError> {
     let mic = resolve_device(&s.mic, false, all, default_in)?;
     let cable = resolve_device(&s.cable, true, all, None)?;
+    if !s.use_headset {
+        let headset = Err(EngineError::Device("fone desligado nas configurações".into()));
+        return Ok(Devices { mic, cable, headset });
+    }
     let headset = resolve_device(&s.headset, true, all, default_out).and_then(|headset| {
         if headset == cable {
             // Never play the quiet headset copy into the game.

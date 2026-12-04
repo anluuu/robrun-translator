@@ -18,6 +18,8 @@ pub struct Settings {
     pub mic: String,
     pub cable: String,
     pub headset: String,
+    /// False = no headset at all (even if `headset` names one).
+    pub use_headset: bool,
     pub cable_volume: f32,
     pub headset_volume: f32,
     pub min_speech_s: f32,
@@ -25,6 +27,8 @@ pub struct Settings {
     pub no_speech_threshold: f32,
     /// Moves to the next voice profile (game focused only).
     pub profile_key: String,
+    /// Brings the main window over the game (game focused only).
+    pub summon_key: String,
     /// Hear your own live voice (translation off) on the headset.
     pub monitor_live_voice: bool,
 }
@@ -38,12 +42,14 @@ impl Default for Settings {
             mic: String::new(),
             cable: "CABLE Input".into(),
             headset: String::new(),
+            use_headset: true,
             cable_volume: 1.0,
             headset_volume: 0.3,
             min_speech_s: 0.4,
             max_speech_s: 20.0,
             no_speech_threshold: 0.6,
             profile_key: "F6".into(),
+            summon_key: "F7".into(),
             monitor_live_voice: false,
         }
     }
@@ -63,8 +69,41 @@ impl Settings {
         Ok(s)
     }
 
-    fn validate(&self) -> Result<(), EngineError> {
+    /// Writes a temporary file and renames it over the old one. Invalid settings are not saved.
+    pub fn save(&self, path: &Path) -> Result<(), EngineError> {
+        self.validate()?;
+        let fail = |e: &dyn std::fmt::Display| EngineError::Settings(format!("não consegui salvar {}: {e}", path.display()));
+        let text = toml::to_string(self).map_err(|e| fail(&e))?;
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, text).map_err(|e| fail(&e))?;
+        std::fs::rename(&tmp, path).map_err(|e| fail(&e))
+    }
+
+    /// No settings key may be a soundboard key (a sound or stopping).
+    pub fn check_keys_free(&self, board: &crate::sounds::SoundBoard) -> Result<(), EngineError> {
+        for (name, value) in self.named_keys() {
+            if let Some(owner) = crate::keys::Key::parse(value).and_then(|k| board.owner_of(k)) {
+                return Err(EngineError::Settings(format!("{name}: {value} já é a tecla de {owner}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether going from `self` to `other` needs the audio devices reopened.
+    pub fn audio_differs(&self, other: &Settings) -> bool {
+        self.mic != other.mic
+            || self.cable != other.cable
+            || self.headset != other.headset
+            || self.use_headset != other.use_headset
+            || self.monitor_live_voice != other.monitor_live_voice
+    }
+
+    pub fn validate(&self) -> Result<(), EngineError> {
         let bad = |msg: String| Err(EngineError::Settings(msg));
+        let headset = self.headset.trim();
+        if self.use_headset && !headset.is_empty() && headset.eq_ignore_ascii_case(self.cable.trim()) {
+            return bad("o fone não pode ser o CABLE: o som de teste iria para o jogo".into());
+        }
         for (name, v) in [("cable_volume", self.cable_volume), ("headset_volume", self.headset_volume)] {
             if !(0.0..=1.0).contains(&v) {
                 return bad(format!("{name} deve ficar entre 0 e 1 (veio {v})"));
@@ -77,7 +116,7 @@ impl Settings {
         for (name, value) in self.named_keys() {
             match crate::keys::Key::parse(value) {
                 Some(key) if keys.contains(&key) => {
-                    return bad(format!("{name} \"{value}\" repete outra tecla (talk_key, profile_key); escolha outra"));
+                    return bad(format!("{name} \"{value}\" repete outra tecla (talk_key, profile_key, summon_key); escolha outra"));
                 }
                 Some(key) => keys.push(key),
                 None => {
@@ -90,13 +129,13 @@ impl Settings {
         Ok(())
     }
 
-    fn named_keys(&self) -> [(&'static str, &String); 2] {
-        [("talk_key", &self.talk_key), ("profile_key", &self.profile_key)]
+    fn named_keys(&self) -> [(&'static str, &String); 3] {
+        [("talk_key", &self.talk_key), ("profile_key", &self.profile_key), ("summon_key", &self.summon_key)]
     }
 
     /// Keys the soundboard must not take, with what they do (for messages).
     pub fn reserved_keys(&self) -> Vec<(crate::keys::Key, &'static str)> {
-        let what = ["falar", "trocar de perfil"];
+        let what = ["falar", "trocar de perfil", "chamar a janela"];
         self.named_keys().iter().zip(what).filter_map(|((_, v), w)| Some((crate::keys::Key::parse(v)?, w))).collect()
     }
 }
@@ -161,6 +200,68 @@ mod tests {
     }
 
     #[test]
+    fn summon_key_defaults_to_f7_and_is_reserved() {
+        let s = Settings::default();
+        assert_eq!(s.summon_key, "F7");
+        assert!(s.reserved_keys().contains(&(crate::keys::Key::parse("F7").unwrap(), "chamar a janela")));
+        let d = tempfile::tempdir().unwrap();
+        let e = Settings::load(&write(&d, "summon_key = \"T\"\n")).unwrap_err();
+        assert!(e.to_string().contains("summon_key"), "{e}");
+    }
+
+    #[test]
+    fn save_round_trips_and_writes_what_load_reads() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.toml");
+        let s = Settings { mic: "fifine".into(), summon_key: "F8".into(), use_headset: false, ..Settings::default() };
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), s);
+        assert!(Settings::default().use_headset);
+    }
+
+    #[test]
+    fn invalid_settings_are_not_saved() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.toml");
+        assert!(Settings { cable_volume: 2.0, ..Settings::default() }.save(&path).is_err());
+        assert!(!path.exists());
+    }
+
+    fn board() -> crate::sounds::SoundBoard {
+        let sound = crate::sounds::SoundEntry { name: "Buzina".into(), emoji: "🔊".into(), file: "b.wav".into(), key: "1".into() };
+        crate::sounds::SoundBoard { stop_key: "Num0".into(), sounds: vec![sound] }
+    }
+
+    #[test]
+    fn settings_keys_must_be_free_on_the_soundboard() {
+        let s = Settings { profile_key: "1".into(), ..Settings::default() };
+        assert!(s.check_keys_free(&board()).unwrap_err().to_string().contains("Buzina"));
+        let s = Settings { summon_key: "Num0".into(), ..Settings::default() };
+        assert!(s.check_keys_free(&board()).unwrap_err().to_string().contains("parar o som"));
+        assert!(Settings::default().check_keys_free(&board()).is_ok());
+    }
+
+    #[test]
+    fn only_device_fields_count_as_an_audio_change() {
+        let a = Settings::default();
+        assert!(!a.audio_differs(&Settings { cable_volume: 0.5, talk_key: "Y".into(), ..a.clone() }));
+        assert!(a.audio_differs(&Settings { headset: "HyperX".into(), ..a.clone() }));
+        assert!(a.audio_differs(&Settings { mic: "fifine".into(), ..a.clone() }));
+        assert!(a.audio_differs(&Settings { cable: "Outro".into(), ..a.clone() }));
+        assert!(a.audio_differs(&Settings { use_headset: false, ..a.clone() }));
+        assert!(a.audio_differs(&Settings { monitor_live_voice: true, ..a.clone() }));
+    }
+
+    #[test]
+    fn headset_equal_to_cable_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let e = Settings::load(&write(&d, "headset = \"cable input\"\ncable = \"CABLE Input\"\n")).unwrap_err();
+        assert!(e.to_string().contains("CABLE"), "{e}");
+        let s = Settings::load(&write(&d, "headset = \"cable input\"\nuse_headset = false\n")).unwrap();
+        assert!(!s.use_headset);
+    }
+
+    #[test]
     fn monitor_is_off_by_default() {
         assert!(!Settings::default().monitor_live_voice);
     }
@@ -177,7 +278,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = Settings::load(&write(&d, "profile_key = \"1\"\n")).unwrap();
         let k = |n: &str| crate::keys::Key::parse(n).unwrap();
-        assert_eq!(s.reserved_keys(), vec![(k("T"), "falar"), (k("1"), "trocar de perfil")]);
+        assert_eq!(s.reserved_keys(), vec![(k("T"), "falar"), (k("1"), "trocar de perfil"), (k("F7"), "chamar a janela")]);
     }
 
     #[test]

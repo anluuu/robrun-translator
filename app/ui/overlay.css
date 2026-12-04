@@ -1,0 +1,20 @@
+/* The status pill over the game: never clicked, never focused, only read at a glance. */
+:root { --red: #f85149; --amber: #d29922; --green: #3fb950; --grey: #8b97a6; --acc: #ff5c39; }
+html, body { margin: 0; background: transparent; overflow: hidden; user-select: none; cursor: default; }
+body { font: 13px/1 "Segoe UI", system-ui, sans-serif; color: #e6edf3; display: flex; justify-content: flex-end; }
+.pill {
+  display: flex; align-items: center; gap: 8px; box-sizing: border-box; max-width: 320px; height: 40px;
+  margin: 4px; padding: 0 14px; border-radius: 20px; background: rgba(14, 17, 22, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.08); opacity: 1; transition: opacity 150ms ease-out;
+}
+.pill.hidden { opacity: 0; }
+.dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--grey); }
+.text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.profile { flex: none; color: var(--grey); font-size: 12px; }
+.profile:empty { display: none; }
+.Recording .dot, .Live .dot, .Error .dot { background: var(--red); }
+.Working .dot, .Warning .dot { background: var(--amber); }
+.Sent .dot { background: var(--green); }
+.Ignored .dot { background: var(--grey); }
+.Profile .dot { background: var(--acc); }
+.Ignored .text { color: var(--grey); }

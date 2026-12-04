@@ -1,7 +1,7 @@
 //! Talk key: read-only polling of the key state (never sends or suppresses input).
 
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -136,6 +136,35 @@ impl TalkController {
             None
         }
     }
+
+    /// The talk key was changed: a hold of the old key ends now, and the new key counts only
+    /// once it has been seen up (it may be down right now, just pressed to pick it).
+    pub fn key_changed(&mut self, now: Instant) -> Option<TalkEvent> {
+        self.blocked = true;
+        if self.holding {
+            self.holding = false;
+            return Some(TalkEvent::Released(now));
+        }
+        None
+    }
+}
+
+/// A key the settings can change while the key thread runs.
+#[derive(Debug, Clone)]
+pub struct SharedKey(Arc<AtomicI32>);
+
+impl SharedKey {
+    pub fn new(key: Key) -> SharedKey {
+        SharedKey(Arc::new(AtomicI32::new(key.0)))
+    }
+
+    pub fn get(&self) -> Key {
+        Key(self.0.load(Ordering::SeqCst))
+    }
+
+    pub fn set(&self, key: Key) {
+        self.0.store(key.0, Ordering::SeqCst);
+    }
 }
 
 /// A single-press key (switch profile, later soundboard): fires once when pressed while allowed.
@@ -175,7 +204,7 @@ impl KeyPoller {
     /// `allowed` is only called while some watched key is down, at most once per poll. Changes
     /// to `taps` apply from the next poll (never waited for: a busy lock skips one check).
     pub fn spawn(
-        talk: Key,
+        talk: SharedKey,
         taps: TapKeys,
         mut allowed: impl FnMut() -> bool + Send + 'static,
         mut on_event: impl FnMut(KeyEvent) + Send + 'static,
@@ -186,6 +215,7 @@ impl KeyPoller {
             .name("keys".into())
             .spawn(move || {
                 let mut controller = TalkController::new();
+                let mut talk_key = talk.get();
                 let mut watched: Vec<Key> = Vec::new();
                 let mut detectors: Vec<(Key, TapDetector)> = Vec::new();
                 while !stop2.load(Ordering::Relaxed) {
@@ -195,7 +225,13 @@ impl KeyPoller {
                         watched.clone_from(&keys);
                         sync_detectors(&mut detectors, &watched);
                     }
-                    let talk_down = is_key_down(talk);
+                    if talk.get() != talk_key {
+                        talk_key = talk.get();
+                        if let Some(event) = controller.key_changed(Instant::now()) {
+                            on_event(KeyEvent::Talk(event));
+                        }
+                    }
+                    let talk_down = is_key_down(talk_key);
                     let tap_down: Vec<bool> = detectors.iter().map(|(k, _)| is_key_down(*k)).collect();
                     let ok = (talk_down || tap_down.contains(&true)) && allowed();
                     if let Some(event) = controller.update(talk_down, ok, Instant::now()) {
@@ -260,6 +296,26 @@ mod tests {
         assert_eq!(c.update(true, true, t), None);
         assert_eq!(c.update(false, true, t), None);
         assert_eq!(c.update(true, true, t), Some(TalkEvent::Pressed));
+    }
+
+    #[test]
+    fn changing_the_talk_key_releases_a_hold_on_the_old_one() {
+        let mut c = TalkController::new();
+        let t = Instant::now();
+        assert_eq!(c.update(true, true, t), Some(TalkEvent::Pressed));
+        assert!(matches!(c.key_changed(t), Some(TalkEvent::Released(_))));
+        assert_eq!(c.update(true, true, t), None, "new key already down: wait for it to go up");
+        assert_eq!(c.update(false, true, t), None);
+        assert_eq!(c.update(true, true, t), Some(TalkEvent::Pressed));
+        assert_eq!(TalkController::new().key_changed(t), None, "nothing held, nothing released");
+    }
+
+    #[test]
+    fn shared_key_hands_over_the_new_key() {
+        let k = SharedKey::new(Key::parse("T").unwrap());
+        let other = k.clone();
+        other.set(Key::parse("Y").unwrap());
+        assert_eq!(k.get(), Key::parse("Y").unwrap());
     }
 
     #[test]

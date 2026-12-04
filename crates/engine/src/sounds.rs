@@ -243,6 +243,14 @@ impl SoundBoard {
         }
     }
 
+    /// What uses `key` on the board, for messages: `parar o som` or `"<name>"`.
+    pub fn owner_of(&self, key: Key) -> Option<String> {
+        if Key::parse(&self.stop_key) == Some(key) {
+            return Some("parar o som".into());
+        }
+        self.key_for(key).map(|i| format!("\"{}\"", self.sounds[i].name))
+    }
+
     pub fn key_for(&self, key: Key) -> Option<usize> {
         self.sounds.iter().position(|s| Key::parse(&s.key) == Some(key))
     }
@@ -547,6 +555,16 @@ mod tests {
         assert_eq!(warnings.len(), 2);
         assert!(warnings[0].contains("Buzina") && warnings[0].contains("falar"), "{}", warnings[0]);
         assert!(board.free_reserved(&now).is_empty());
+    }
+
+    #[test]
+    fn owner_of_names_the_sound_or_stopping() {
+        let (_tmp, _dir, mut board) = two_sounds();
+        board.set_key(KeyTarget::Sound(1), "1", &reserved()).unwrap();
+        let k = |n: &str| Key::parse(n).unwrap();
+        assert_eq!(board.owner_of(k("1")).as_deref(), Some("\"Grito\""));
+        assert_eq!(board.owner_of(k("Num0")).as_deref(), Some("parar o som"));
+        assert_eq!(board.owner_of(k("2")), None);
     }
 
     #[test]

@@ -52,6 +52,11 @@ impl MixerCore {
         MixerCore { rate, volume, voice: VecDeque::new(), sound: None, sound_stopped: false }
     }
 
+    /// Applies from the next rendered buffer.
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume;
+    }
+
     pub fn rate(&self) -> u32 {
         self.rate
     }

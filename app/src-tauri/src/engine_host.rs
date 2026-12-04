@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use rrt_engine::asr::Asr;
-use rrt_engine::devices::{default_device_names, list_devices, resolve_all};
-use rrt_engine::focus::FocusWatcher;
-use rrt_engine::keys::{Action, Key, KeyEvent, KeyPoller, TalkEvent, TapKeys, action_for};
-use rrt_engine::live::{LiveChain, LiveSink};
-use rrt_engine::output::{MixPlayer, MixerOutput, OutputSide, Route, SoundState};
-use rrt_engine::pipeline::{Input, Notification, Pipeline, PipelineConfig};
+use rrt_engine::devices::{DeviceInfo, list_devices};
+use rrt_engine::focus::{FocusRule, FocusWatcher};
+use rrt_engine::overlay::OverlayModel;
+use rrt_engine::keys::{Action, Key, KeyEvent, KeyPoller, SharedKey, TalkEvent, TapKeys, action_for};
+use rrt_engine::output::{MixPlayer, OutputSide, Route, SoundState};
+use rrt_engine::pipeline::{Input, Notification, Pipeline, PipelineConfig, SharedHint};
 use rrt_engine::profiles::{Profile, ProfileStore};
 use rrt_engine::recorder::{Recorder, TakeOwner};
 use rrt_engine::runtime::prepare_runtime;
@@ -21,7 +21,10 @@ use rrt_engine::tts::{Tts, VoiceSpec};
 use rrt_engine::voices::list_english_voices;
 use rrt_engine::{DataDir, EngineError, Glossary, ProfileBook, Settings};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::audio_swap::{AudioParts, AudioSet, RELEASE_T_TO_SWAP, plan_swap};
+use crate::overlay;
 
 /// Extra recording after T is released, so the last word is not cut.
 const RELEASE_TAIL: Duration = Duration::from_millis(200);
@@ -29,6 +32,7 @@ const RELEASE_TAIL: Duration = Duration::from_millis(200);
 const PREVIEW_TEXT: &str = "Enemy on the left, let's push together.";
 const NOT_READY: &str = "Ainda carregando os modelos…";
 const RELEASE_T_FIRST: &str = "Solte o T antes de testar.";
+const SWAPPING_DEVICES: &str = "Trocando os dispositivos, aperte de novo.";
 
 type Notify = Arc<dyn Fn(Notification) + Send + Sync>;
 
@@ -41,26 +45,94 @@ struct Fatal {
 /// What exists once the models are loaded.
 struct EngineParts {
     pipeline: Arc<Pipeline>,
-    recorder: Arc<Recorder>,
+    /// Mic and live outputs; swapped as a whole when the devices change (T takes it with
+    /// `try_lock`, so a press during a swap is refused instead of waiting).
+    audio: Arc<Mutex<AudioParts>>,
     player: Arc<MixPlayer>,
     notify: Notify,
-    /// Keys the soundboard must not take (talk, profile), with what they do.
-    reserved: Vec<(Key, &'static str)>,
-    profile_key: Key,
+    /// What `settings.toml` says now; held for the whole of a change, so changes never mix.
+    settings: Mutex<Settings>,
+    talk_key: SharedKey,
+    profile_key: SharedKey,
+    summon_key: SharedKey,
+    focus_rule: Arc<FocusRule>,
+    /// The glossary hint Whisper reads per phrase; the glossary editor replaces it.
+    hint: SharedHint,
     /// What the key thread watches besides T; follows the soundboard.
     taps: TapKeys,
     _keys: KeyPoller,
 }
 
-/// The single-press keys: profile, stop, and every sound that has a key.
-fn watched_taps(profile: Key, board: &SoundBoard) -> Vec<Key> {
-    std::iter::once(profile).chain(board.tap_keys()).collect()
+impl EngineParts {
+    fn recorder(&self) -> Arc<Recorder> {
+        lock(&self.audio).recorder.clone()
+    }
+
+    /// Keys the soundboard must not take (talk, profile, summon), with what they do.
+    fn reserved(&self) -> Vec<(Key, &'static str)> {
+        lock(&self.settings).reserved_keys()
+    }
 }
 
-/// A soundboard refusal reads as a sentence of its own in the window.
+/// "🎩 Michael", as the status window shows the profile.
+fn profile_label(profile: &Profile) -> String {
+    format!("{} {}", profile.emoji, profile.name)
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The single-press keys: profile, summon, stop, and every sound that has a key.
+fn watched_taps(profile: Key, summon: Key, board: &SoundBoard) -> Vec<Key> {
+    [profile, summon].into_iter().chain(board.tap_keys()).collect()
+}
+
+/// The summon key in the game: the main window comes over the game, in front, with focus.
+fn summon_main(app: &AppHandle, state: &AppState) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    // Pressed in the window itself (keys not limited to the game): the window's own key
+    // handler sends it back; summoning here too would undo that.
+    if window.is_focused().unwrap_or(false) {
+        return;
+    }
+    state.summoned.store(true, Ordering::SeqCst);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_focus();
+}
+
+/// A summoned window that loses the focus (a click back in the game) stops being on top, so
+/// it never covers the game.
+pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if window.label() == "main"
+        && matches!(event, tauri::WindowEvent::Focused(false))
+        && window.state::<Arc<AppState>>().summoned.swap(false, Ordering::SeqCst)
+    {
+        let _ = window.set_always_on_top(false);
+    }
+}
+
+/// Esc or the summon key in a summoned window: minimized, so Windows gives the focus back to
+/// the window before it (normally the game). Nothing is called on the game's window. Does
+/// nothing (false) when the window was opened normally, so Esc never hides it by surprise.
+#[tauri::command]
+pub fn hide_main(app: AppHandle, state: State<'_, Arc<AppState>>) -> bool {
+    if !state.summoned.swap(false, Ordering::SeqCst) {
+        return false;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_always_on_top(false);
+        let _ = window.minimize();
+    }
+    true
+}
+
+/// A settings, glossary or soundboard refusal reads as a sentence of its own in the window.
 fn plain(e: EngineError) -> String {
     match e {
-        EngineError::Settings(message) => message,
+        EngineError::Settings(message) | EngineError::Glossary(message) => message,
         e => e.to_string(),
     }
 }
@@ -85,7 +157,11 @@ pub struct AppState {
     talk_held: AtomicBool,
     /// The current hold of T is live voice (decided at the press).
     live_hold: AtomicBool,
+    /// The main window was brought over the game by the summon key (Esc sends it back).
+    summoned: AtomicBool,
     sounds: Mutex<Sounds>,
+    /// What the status window over the game shows; fed by every notification.
+    overlay: Arc<Mutex<OverlayModel>>,
 }
 
 impl AppState {
@@ -105,7 +181,9 @@ impl AppState {
             translation_on: AtomicBool::new(true),
             talk_held: AtomicBool::new(false),
             live_hold: AtomicBool::new(false),
+            summoned: AtomicBool::new(false),
             sounds: Mutex::new(Sounds::default()),
+            overlay: Arc::new(Mutex::new(OverlayModel::new())),
         })
     }
 
@@ -191,7 +269,7 @@ impl AppState {
             let _ = app.emit("engine://notification", Notification::Warning { message });
         }
         if let Some(engine) = self.engine.get() {
-            engine.taps.set(watched_taps(engine.profile_key, &sounds.board));
+            engine.taps.set(watched_taps(engine.profile_key.get(), engine.summon_key.get(), &sounds.board));
         }
         let board = sounds.board.clone();
         let _ = app.emit("engine://sounds", &board);
@@ -273,7 +351,7 @@ pub fn preview_voice(state: State<'_, Arc<AppState>>, profile: Profile) -> Resul
 pub fn test_voice_start(state: State<'_, Arc<AppState>>, profile: Profile) -> Result<(), String> {
     profile.validate().map_err(|e| e.to_string())?;
     let engine = state.engine()?;
-    if state.talk_held.load(Ordering::SeqCst) || !engine.recorder.start(TakeOwner::VoiceTest) {
+    if state.talk_held.load(Ordering::SeqCst) || !engine.recorder().start(TakeOwner::VoiceTest) {
         return Err(RELEASE_T_FIRST.into());
     }
     (engine.notify)(Notification::Recording);
@@ -288,11 +366,19 @@ pub fn test_voice_stop(state: State<'_, Arc<AppState>>, profile: Profile) -> Res
     let (pipeline, notify) = (engine.pipeline.clone(), engine.notify.clone());
     let invalid = profile.validate().err().map(|e| e.to_string());
     let discard = invalid.is_some();
-    engine.recorder.stop_after(TakeOwner::VoiceTest, RELEASE_TAIL, move |result| match result {
-        Ok(_) if discard => notify(Notification::Ready),
-        Ok(audio) => pipeline.submit(Input::Speech(audio), Instant::now(), profile, Route::HeadsetOnly),
-        Err(e) => notify(Notification::Error { message: e.to_string() }),
-    });
+    let stopping = {
+        let notify = notify.clone();
+        engine.recorder().stop_after(TakeOwner::VoiceTest, RELEASE_TAIL, move |result| match result {
+            Ok(_) if discard => notify(Notification::Ready),
+            Ok(audio) => pipeline.submit(Input::Speech(audio), Instant::now(), profile, Route::HeadsetOnly),
+            Err(e) => notify(Notification::Error { message: e.to_string() }),
+        })
+    };
+    // The take was on a mic that a device change closed: the window must still leave "gravando"
+    // (unless T is recording, which owns that state).
+    if !stopping && !state.talk_held.load(Ordering::SeqCst) {
+        notify(Notification::Ready);
+    }
     invalid.map_or(Ok(()), Err)
 }
 
@@ -345,9 +431,11 @@ pub fn set_sound_key(
     key: String,
 ) -> Result<SoundBoard, String> {
     let engine = state.engine()?;
+    // Read before the soundboard lock: the settings lock is always taken first.
+    let reserved = engine.reserved();
     let mut sounds = state.sounds();
     let target = index.map_or(KeyTarget::Stop, KeyTarget::Sound);
-    sounds.board.set_key(target, &key, &engine.reserved).map_err(plain)?;
+    sounds.board.set_key(target, &key, &reserved).map_err(plain)?;
     Ok(state.sounds_changed(&app, &sounds))
 }
 
@@ -373,17 +461,82 @@ pub fn stop_sound(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     Ok(())
 }
 
-/// Where live voice goes while translation is off.
-struct LiveOutputs {
-    cable: LiveSink,
-    cable_rate: u32,
-    monitor: Option<LiveSink>,
+#[tauri::command]
+pub fn get_settings(state: State<'_, Arc<AppState>>) -> Result<Settings, String> {
+    Ok(lock(&state.engine()?.settings).clone())
 }
 
-impl LiveOutputs {
-    fn chain(&self, mic_rate: u32, profile: &Profile) -> LiveChain {
-        LiveChain::new(mic_rate, self.cable_rate, profile, self.cable.clone(), self.monitor.clone())
+#[derive(Serialize)]
+pub struct AudioDevices {
+    inputs: Vec<String>,
+    outputs: Vec<String>,
+}
+
+/// Windows' names, for the device lists of the ⚙ screen.
+#[tauri::command]
+pub async fn list_audio_devices() -> AudioDevices {
+    let all = list_devices();
+    let names = |keep: fn(&DeviceInfo) -> bool| all.iter().filter(|d| keep(d)).map(|d| d.name.clone()).collect();
+    AudioDevices { inputs: names(|d| d.input), outputs: names(|d| d.output) }
+}
+
+/// A change from the ⚙ screen. Everything that can fail (values, keys, opening new devices,
+/// saving) happens before anything changes, so a refusal leaves the app as it was. Runs off the
+/// UI thread: opening devices takes a moment.
+#[tauri::command]
+pub async fn set_settings(app: AppHandle, state: State<'_, Arc<AppState>>, settings: Settings) -> Result<Settings, String> {
+    let engine = state.engine()?;
+    let mut current = lock(&engine.settings);
+    settings.validate().map_err(plain)?;
+    settings.check_keys_free(&state.sounds().board).map_err(plain)?;
+    let mut audio = None;
+    if plan_swap(&current, &settings, state.talk_held.load(Ordering::SeqCst))? {
+        let parts = lock(&engine.audio);
+        // Checked again under the lock: a press that got in first holds T now.
+        if state.talk_held.load(Ordering::SeqCst) {
+            return Err(RELEASE_T_TO_SWAP.into());
+        }
+        let set = AudioSet::open(&settings)
+            .map_err(|e| format!("Não consegui abrir os dispositivos novos ({e}). Continuo com os anteriores."))?;
+        audio = Some((parts, set));
     }
+    settings.save(&state.dir.settings_file()).map_err(plain)?;
+
+    if let Some((mut parts, set)) = audio {
+        for message in set.swap_into(&engine.player, &mut parts) {
+            (engine.notify)(Notification::Warning { message });
+        }
+    }
+    let parse = |value: &str| Key::parse(value).expect("validated");
+    engine.talk_key.set(parse(&settings.talk_key));
+    engine.profile_key.set(parse(&settings.profile_key));
+    engine.summon_key.set(parse(&settings.summon_key));
+    engine.taps.set(watched_taps(engine.profile_key.get(), engine.summon_key.get(), &state.sounds().board));
+    engine.focus_rule.set(settings.only_when_game_focused, &settings.game_process);
+    engine.pipeline.set_config(PipelineConfig {
+        min_speech_s: settings.min_speech_s,
+        no_speech_threshold: settings.no_speech_threshold,
+    });
+    engine.recorder().set_max_s(settings.max_speech_s);
+    engine.player.set_volumes(settings.cable_volume, settings.headset_volume);
+    *current = settings.clone();
+    let _ = app.emit("engine://settings", &settings);
+    Ok(settings)
+}
+
+#[tauri::command]
+pub fn get_glossary(state: State<'_, Arc<AppState>>) -> Result<Glossary, String> {
+    Glossary::load(&state.dir.glossary_file()).map_err(plain)
+}
+
+/// Saved first; Whisper gets the new hint from the next phrase.
+#[tauri::command]
+pub fn set_glossary(state: State<'_, Arc<AppState>>, glossary: Glossary) -> Result<Glossary, String> {
+    glossary.save(&state.dir.glossary_file()).map_err(plain)?;
+    if let Some(engine) = state.engine.get() {
+        *lock(&engine.hint) = glossary.hint();
+    }
+    Ok(glossary)
 }
 
 fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineError> {
@@ -391,8 +544,8 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     let settings = Settings::load(&dir.settings_file())?;
     let glossary = Glossary::load(&dir.glossary_file())?;
     prepare_runtime(&dir.runtime_dir())?;
-    let (default_in, default_out) = default_device_names();
-    let devices = resolve_all(&settings, &list_devices(), default_in.as_deref(), default_out.as_deref())?;
+    // Devices first: a missing mic or CABLE is reported before the models take their time.
+    let audio_set = AudioSet::open(&settings)?;
 
     let mut asr = Asr::load(&dir.whisper_model(), &dir.vad_model())?;
     asr.warm_up()?;
@@ -400,19 +553,12 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     tts.warm_up(&VoiceSpec::from(&state.active_profile()))?;
 
     let notify: Notify = {
-        let app = app.clone();
+        let (app, state) = (app.clone(), state.clone());
         Arc::new(move |note| {
+            let label = profile_label(&state.active_profile());
+            lock(&state.overlay).on_notification(&note, &label, Instant::now());
             let _ = app.emit("engine://notification", note);
         })
-    };
-    let cable_out = Arc::new(MixerOutput::open(&devices.cable, settings.cable_volume)?);
-    let mut headset_problem = None;
-    let headset_out = match devices.headset.and_then(|headset| MixerOutput::open(&headset, settings.headset_volume)) {
-        Ok(out) => Some(Arc::new(out)),
-        Err(e) => {
-            headset_problem = Some(format!("Fone desligado: {e}. A voz continua indo para o jogo."));
-            None
-        }
     };
     let warn = {
         let notify = notify.clone();
@@ -424,43 +570,26 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
             let _ = app.emit("engine://sound", sound);
         }
     };
-    let player = Arc::new(MixPlayer::new(
-        cable_out.clone(),
-        headset_out.clone().map(|h| h as Arc<dyn OutputSide>),
-        warn,
-        on_sound,
-    ));
+    let AudioSet { parts, cable, headset, warnings: audio_warnings } = audio_set;
+    let player = Arc::new(MixPlayer::new(cable, headset.map(|h| h as Arc<dyn OutputSide>), warn, on_sound));
+    let audio = Arc::new(Mutex::new(parts));
+    let hint: SharedHint = Arc::new(Mutex::new(glossary.hint()));
     let pipeline = Arc::new(Pipeline::new(
-        Box::new((asr, glossary.hint())),
+        Box::new((asr, hint.clone())),
         Box::new(tts),
         player.clone(),
         PipelineConfig { min_speech_s: settings.min_speech_s, no_speech_threshold: settings.no_speech_threshold },
         notify.clone(),
     ));
-    let recorder = Arc::new(Recorder::open(&devices.mic, settings.max_speech_s)?);
-
-    // Live voice on the headset only when asked for, and only at the CABLE's rate (one chain
-    // feeds both rings).
-    let mut monitor_problem = None;
-    let monitor = match (&headset_out, settings.monitor_live_voice) {
-        (Some(h), true) if h.rate() == cable_out.rate() => Some(h.live_sink()),
-        (Some(_), true) => {
-            monitor_problem =
-                Some("monitor_live_voice desligado: o fone usa outra taxa de amostragem que o CABLE.".to_string());
-            None
-        }
-        _ => None,
-    };
-    let live = LiveOutputs { cable: cable_out.live_sink(), cable_rate: cable_out.rate(), monitor };
-
     let parse = |value: &str| Key::parse(value).ok_or_else(|| EngineError::Settings(format!("tecla inválida: {value}")));
-    let talk_key = parse(&settings.talk_key)?;
-    let profile_key = parse(&settings.profile_key)?;
-    let reserved = settings.reserved_keys();
-    let sound_warnings = state.load_sounds(&player, &reserved);
-    let taps = TapKeys::new(watched_taps(profile_key, &state.sounds().board));
-    let only_when_focused = settings.only_when_game_focused;
-    let mut focus = FocusWatcher::new(&settings.game_process);
+    let talk_key = SharedKey::new(parse(&settings.talk_key)?);
+    let profile_key = SharedKey::new(parse(&settings.profile_key)?);
+    let summon_key = SharedKey::new(parse(&settings.summon_key)?);
+    let sound_warnings = state.load_sounds(&player, &settings.reserved_keys());
+    let taps = TapKeys::new(watched_taps(profile_key.get(), summon_key.get(), &state.sounds().board));
+    let focus_rule = Arc::new(FocusRule::new(settings.only_when_game_focused, &settings.game_process));
+    let mut focus = FocusWatcher::new(focus_rule.clone());
+    overlay::spawn_status_thread(app, focus_rule.clone(), state.overlay.clone())?;
 
     // Taps (profile, sounds, stop) run on their own thread: they take the soundboard and
     // profile locks, and the key thread must never wait, or a T release (ending live voice on
@@ -468,17 +597,26 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     let (tap_tx, tap_rx) = std::sync::mpsc::channel::<Key>();
     {
         let (notify, player, app, state) = (notify.clone(), player.clone(), app.clone(), state.clone());
+        let (profile_key, summon_key) = (profile_key.clone(), summon_key.clone());
         std::thread::Builder::new()
             .name("key-taps".into())
             .spawn(move || {
                 for key in tap_rx {
-                    let action = action_for(key, profile_key, &state.sounds().board);
+                    if key == summon_key.get() {
+                        summon_main(&app, &state);
+                        continue;
+                    }
+                    let action = action_for(key, profile_key.get(), &state.sounds().board);
                     match action {
                         Some(Action::Profile) => {
-                            let _ = state.change_profiles(&app, |book| {
+                            let changed = state.change_profiles(&app, |book| {
                                 book.next();
                                 Ok(())
                             });
+                            if let Ok(book) = changed {
+                                let label = profile_label(book.active_profile());
+                                lock(&state.overlay).on_profile(&label, Instant::now());
+                            }
                         }
                         Some(Action::StopSound) => player.stop_sound(),
                         Some(Action::Sound(index)) => {
@@ -494,28 +632,43 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     }
 
     let keys = {
-        let (recorder, pipeline, notify) = (recorder.clone(), pipeline.clone(), notify.clone());
+        let (audio, pipeline, notify) = (audio.clone(), pipeline.clone(), notify.clone());
         let state = state.clone();
         KeyPoller::spawn(
-            talk_key,
+            talk_key.clone(),
             taps.clone(),
-            move || !only_when_focused || focus.game_focused(),
+            move || {
+                let fg = focus.foreground();
+                focus.rule().allows(fg)
+            },
             move |event| match event {
                 KeyEvent::Talk(TalkEvent::Pressed) => {
+                    // Never wait for a device swap: the press is refused and said so.
+                    let Ok(parts) = audio.try_lock() else {
+                        notify(Notification::Warning { message: SWAPPING_DEVICES.into() });
+                        return;
+                    };
+                    // Set under the audio lock, so a swap that comes after sees T held.
                     state.talk_held.store(true, Ordering::SeqCst);
+                    let recorder = &parts.recorder;
                     if state.translation_on.load(Ordering::SeqCst) {
                         if recorder.start(TakeOwner::TalkKey) {
                             notify(Notification::Recording);
                         }
                     } else {
-                        recorder.set_live(Some(live.chain(recorder.rate(), &state.active_profile())));
+                        recorder.set_live(Some(parts.live.chain(recorder.rate(), &state.active_profile())));
                         state.live_hold.store(true, Ordering::SeqCst);
                         notify(Notification::Live);
                     }
                 }
                 // Also sent when the game loses focus while T is held.
                 KeyEvent::Talk(TalkEvent::Released(at)) => {
-                    state.talk_held.store(false, Ordering::SeqCst);
+                    // A refused press has nothing to end. An accepted one keeps any swap out
+                    // (T held), so this lock is only ever held for an instant.
+                    if !state.talk_held.swap(false, Ordering::SeqCst) {
+                        return;
+                    }
+                    let recorder = lock(&audio).recorder.clone();
                     if state.live_hold.swap(false, Ordering::SeqCst) {
                         recorder.release_live();
                         notify(Notification::Ready);
@@ -535,8 +688,21 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
         )
     };
     notify(Notification::Ready);
-    for message in headset_problem.into_iter().chain(monitor_problem).chain(sound_warnings) {
+    for message in audio_warnings.into_iter().chain(sound_warnings) {
         notify(Notification::Warning { message });
     }
-    Ok(EngineParts { pipeline, recorder, player, notify, reserved, profile_key, taps, _keys: keys })
+    Ok(EngineParts {
+        pipeline,
+        audio,
+        player,
+        notify,
+        settings: Mutex::new(settings),
+        talk_key,
+        profile_key,
+        summon_key,
+        focus_rule,
+        hint,
+        taps,
+        _keys: keys,
+    })
 }
