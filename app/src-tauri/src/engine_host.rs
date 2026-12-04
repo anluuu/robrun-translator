@@ -449,6 +449,7 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     let mut headset_problem = None;
     let headset_out = match devices.headset.and_then(|headset| MixerOutput::open(&headset, settings.headset_volume)) {
         Ok(out) => Some(Arc::new(out)),
+        Err(_) if !settings.use_headset => None,
         Err(e) => {
             headset_problem = Some(format!("Fone desligado: {e}. A voz continua indo para o jogo."));
             None
