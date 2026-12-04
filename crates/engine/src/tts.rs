@@ -1,7 +1,7 @@
 //! English text → speech with Kokoro (ONNX Runtime on CUDA) and espeak-ng phonemes.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use ort::ep::cuda::ConvAlgorithmSearch;
@@ -12,6 +12,7 @@ use ort::value::Tensor;
 
 use crate::audio_types::Audio;
 use crate::espeak::Espeak;
+use crate::profiles::Profile;
 use crate::voices::{STYLE_DIM, VoiceStyles};
 use crate::{DataDir, EngineError};
 
@@ -56,18 +57,47 @@ fn trim_silence(samples: &[f32], rate: u32) -> &[f32] {
     &samples[start..end]
 }
 
+/// How a phrase is spoken: Kokoro voice, speed and pitch (semitones).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoiceSpec {
+    pub voice: String,
+    pub speed: f32,
+    pub pitch: i32,
+}
+
+impl From<&Profile> for VoiceSpec {
+    fn from(p: &Profile) -> VoiceSpec {
+        VoiceSpec { voice: p.voice.clone(), speed: p.speed, pitch: p.pitch }
+    }
+}
+
+const KOKORO_SPEED_RANGE: (f32, f32) = (0.4, 2.5);
+
+/// Pitch without changing speed: Kokoro speaks slower by `r = 2^(pitch/12)`, and the clip is
+/// labelled `24000·r` Hz, so playback (resampled to the device) is `r` times faster and higher.
+/// Returns (Kokoro speed, output rate rounded to 100 Hz).
+pub fn pitch_plan(speed: f32, pitch: i32) -> (f32, u32) {
+    let r = 2f32.powf(pitch as f32 / 12.0);
+    let kokoro_speed = (speed / r).clamp(KOKORO_SPEED_RANGE.0, KOKORO_SPEED_RANGE.1);
+    let rate = ((TTS_RATE as f32 * r / 100.0).round() * 100.0) as u32;
+    (kokoro_speed, rate)
+}
+
 pub struct Tts {
     session: Session,
     espeak: Espeak,
     vocab: HashMap<char, i64>,
-    voice: VoiceStyles,
-    speed: f32,
+    voices_file: PathBuf,
+    /// Loaded on first use.
+    voices: HashMap<String, VoiceStyles>,
 }
 
 impl Tts {
-    pub fn load(dir: &DataDir, voice: &str, speed: f32) -> Result<Tts, EngineError> {
-        // Cheap checks first, so a typo in the voice name fails before the GPU is touched.
-        let voice = VoiceStyles::load(&dir.kokoro_voices(), voice)?;
+    pub fn load(dir: &DataDir) -> Result<Tts, EngineError> {
+        let voices_file = dir.kokoro_voices();
+        if !voices_file.is_file() {
+            return Err(model_err(format!("não encontrei {}", voices_file.display())));
+        }
         let vocab_path = dir.kokoro_vocab();
         let vocab_text = std::fs::read_to_string(&vocab_path)
             .map_err(|e| model_err(format!("não li {}: {e}", vocab_path.display())))?;
@@ -93,33 +123,42 @@ impl Tts {
             .map_err(|e| EngineError::Runtime(format!("CUDA no ONNX Runtime: {e}")))?
             .commit_from_file(&model)
             .map_err(|e| model_err(format!("{}: {e}", model.display())))?;
-        Ok(Tts { session, espeak, vocab, voice, speed })
+        Ok(Tts { session, espeak, vocab, voices_file, voices: HashMap::new() })
     }
 
-    pub fn synthesize(&mut self, text: &str) -> Result<Audio, EngineError> {
+    fn styles(&mut self, voice: &str) -> Result<&VoiceStyles, EngineError> {
+        if !self.voices.contains_key(voice) {
+            let styles = VoiceStyles::load(&self.voices_file, voice)?;
+            self.voices.insert(voice.to_string(), styles);
+        }
+        Ok(&self.voices[voice])
+    }
+
+    pub fn synthesize(&mut self, text: &str, spec: &VoiceSpec) -> Result<Audio, EngineError> {
+        let (kokoro_speed, rate) = pitch_plan(spec.speed, spec.pitch);
         let phonemes = self.espeak.phonemize(text)?;
         let mut ids = vec![0i64];
         ids.extend(phonemes.chars().filter_map(|c| self.vocab.get(&c).copied()));
         let n_tokens = ids.len() - 1;
         if n_tokens == 0 {
-            return Ok(Audio { samples: Vec::new(), rate: TTS_RATE });
+            return Ok(Audio { samples: Vec::new(), rate });
         }
         ids.push(0);
-        let style = self.voice.for_tokens(n_tokens).to_vec();
+        let style = self.styles(&spec.voice)?.for_tokens(n_tokens).to_vec();
         let n = ids.len();
         let tokens = Tensor::from_array(([1usize, n], ids)).map_err(model_err)?;
         let style = Tensor::from_array(([1usize, STYLE_DIM], style)).map_err(model_err)?;
-        let speed = Tensor::from_array(([1usize], vec![self.speed])).map_err(model_err)?;
+        let speed = Tensor::from_array(([1usize], vec![kokoro_speed])).map_err(model_err)?;
         let outputs = self
             .session
             .run(ort::inputs!["tokens" => tokens, "style" => style, "speed" => speed])
             .map_err(model_err)?;
         let (_, audio) = outputs["audio"].try_extract_tensor::<f32>().map_err(model_err)?;
-        Ok(Audio { samples: trim_silence(audio, TTS_RATE).to_vec(), rate: TTS_RATE })
+        Ok(Audio { samples: trim_silence(audio, TTS_RATE).to_vec(), rate })
     }
 
-    pub fn warm_up(&mut self) -> Result<(), EngineError> {
-        self.synthesize("Ready.").map(|_| ())
+    pub fn warm_up(&mut self, spec: &VoiceSpec) -> Result<(), EngineError> {
+        self.synthesize("Ready.", spec).map(|_| ())
     }
 }
 
@@ -148,5 +187,40 @@ mod tests {
     #[test]
     fn all_silence_gives_nothing() {
         assert!(trim_silence(&[0.0; 100], 1000).is_empty());
+    }
+
+    #[test]
+    fn pitch_plan_is_identity_at_zero() {
+        assert_eq!(pitch_plan(1.0, 0), (1.0, 24_000));
+    }
+
+    #[test]
+    fn pitch_plan_octaves() {
+        assert_eq!(pitch_plan(1.0, 12), (0.5, 48_000));
+        assert_eq!(pitch_plan(1.0, -12), (2.0, 12_000));
+    }
+
+    #[test]
+    fn pitch_plan_clamps_kokoro_speed() {
+        assert_eq!(pitch_plan(2.0, -12).0, 2.5);
+        assert_eq!(pitch_plan(0.5, 12).0, 0.4);
+    }
+
+    #[test]
+    fn pitch_plan_rate_is_a_multiple_of_100() {
+        for p in -12..=12 {
+            let (_, rate) = pitch_plan(1.0, p);
+            assert_eq!(rate % 100, 0, "{p}");
+            let exact = 24_000.0 * 2f64.powf(p as f64 / 12.0);
+            let off_semitones = 12.0 * (rate as f64 / exact).log2().abs();
+            assert!(off_semitones < 0.1, "{p}: {off_semitones}");
+        }
+    }
+
+    #[test]
+    fn voice_spec_comes_from_the_profile() {
+        let book = crate::ProfileBook::defaults();
+        let spec = VoiceSpec::from(&book.profiles[1]);
+        assert_eq!(spec, VoiceSpec { voice: "am_adam".into(), speed: 1.0, pitch: -4 });
     }
 }

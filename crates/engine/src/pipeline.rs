@@ -12,7 +12,7 @@ use crate::asr::{Asr, AsrResult};
 use crate::audio_types::Audio;
 use crate::output::{OnceFn, Player};
 use crate::text::{DiscardReason, discard_reason, split_chunks};
-use crate::tts::Tts;
+use crate::tts::{Tts, VoiceSpec};
 
 pub trait Translator: Send {
     fn translate(&mut self, audio: &Audio) -> Result<AsrResult, EngineError>;
@@ -26,12 +26,12 @@ impl Translator for (Asr, Option<String>) {
 }
 
 pub trait Synthesizer: Send {
-    fn synthesize(&mut self, text: &str) -> Result<Audio, EngineError>;
+    fn synthesize(&mut self, text: &str, spec: &VoiceSpec) -> Result<Audio, EngineError>;
 }
 
 impl Synthesizer for Tts {
-    fn synthesize(&mut self, text: &str) -> Result<Audio, EngineError> {
-        Tts::synthesize(self, text)
+    fn synthesize(&mut self, text: &str, spec: &VoiceSpec) -> Result<Audio, EngineError> {
+        Tts::synthesize(self, text, spec)
     }
 }
 
@@ -178,8 +178,9 @@ impl Worker {
         let chunks = split_chunks(&result.text);
         let last = chunks.len().saturating_sub(1);
         let mut first = true;
+        let spec = VoiceSpec::from(crate::ProfileBook::defaults().active_profile());
         for (i, chunk) in chunks.iter().enumerate() {
-            let audio = self.synth.synthesize(chunk)?;
+            let audio = self.synth.synthesize(chunk, &spec)?;
             if audio.samples.is_empty() {
                 continue;
             }
@@ -236,7 +237,7 @@ mod tests {
         fail_first: bool,
     }
     impl Synthesizer for FakeSynth {
-        fn synthesize(&mut self, text: &str) -> Result<Audio, EngineError> {
+        fn synthesize(&mut self, text: &str, _: &VoiceSpec) -> Result<Audio, EngineError> {
             if std::mem::take(&mut self.fail_first) {
                 return Err(EngineError::Model("Kokoro caiu".into()));
             }

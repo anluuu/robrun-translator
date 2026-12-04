@@ -9,8 +9,8 @@ use rrt_engine::asr::Asr;
 use rrt_engine::audio_types::Audio;
 use rrt_engine::runtime::prepare_runtime;
 use rrt_engine::text::split_chunks;
-use rrt_engine::tts::Tts;
-use rrt_engine::{DataDir, EngineError, Glossary};
+use rrt_engine::tts::{Tts, VoiceSpec};
+use rrt_engine::{DataDir, EngineError, Glossary, ProfileBook};
 
 const REPEATS: usize = 5;
 /// (fixture, target for the median total in ms) — spec §9.
@@ -65,10 +65,20 @@ fn run() -> Result<bool, String> {
     if diag {
         println!("Dica do glossário ({} caracteres): {:?}", hint.as_deref().map_or(0, str::len), hint);
     }
+    let profile = match args.iter().position(|a| a == "--profile") {
+        Some(i) => {
+            let name = args.get(i + 1).ok_or_else(|| "--profile precisa de um nome".to_string())?;
+            let book = ProfileBook::load(&dir.profiles_file()).map_err(e)?;
+            book.profiles.into_iter().find(|p| &p.name == name).ok_or(format!("perfil {name} não existe"))?
+        }
+        None => ProfileBook::defaults().profiles.remove(0),
+    };
+    println!("Perfil: {} ({}, velocidade {}, tom {:+})", profile.name, profile.voice, profile.speed, profile.pitch);
+    let spec = VoiceSpec::from(&profile);
     let mut asr = Asr::load(&dir.whisper_model(), &dir.vad_model()).map_err(e)?;
-    let mut tts = Tts::load(&dir, "am_michael", 1.0).map_err(e)?;
+    let mut tts = Tts::load(&dir).map_err(e)?;
     asr.warm_up().map_err(e)?;
-    tts.warm_up().map_err(e)?;
+    tts.warm_up(&spec).map_err(e)?;
     let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
     let vram_delta = vram_used_mb() - vram_before;
 
@@ -98,7 +108,7 @@ fn run() -> Result<bool, String> {
             let t1 = Instant::now();
             let first = split_chunks(&en).into_iter().next().unwrap_or_default();
             if !first.is_empty() {
-                tts.synthesize(&first).map_err(e)?;
+                tts.synthesize(&first, &spec).map_err(e)?;
             }
             let t2 = Instant::now();
             asr_ms.push((t1 - t0).as_secs_f64() * 1000.0);

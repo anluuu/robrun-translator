@@ -18,6 +18,22 @@ fn bad(npz: &Path, what: impl std::fmt::Display) -> EngineError {
     EngineError::Model(format!("arquivo de vozes {} inválido: {what}", npz.display()))
 }
 
+/// The English voices in the file (`a`merican/`b`ritish, `f`emale/`m`ale), sorted.
+pub fn list_english_voices(npz: &Path) -> Result<Vec<String>, EngineError> {
+    let file = File::open(npz).map_err(|e| EngineError::Model(format!("não abri {}: {e}", npz.display())))?;
+    let zip = zip::ZipArchive::new(file).map_err(|e| bad(npz, e))?;
+    let mut voices: Vec<String> = zip
+        .file_names()
+        .filter_map(|n| Some(n.ok()?.to_string().strip_suffix(".npy")?.to_string()))
+        .filter(|n| {
+            let b = n.as_bytes();
+            b.len() > 3 && matches!(b[0], b'a' | b'b') && matches!(b[1], b'f' | b'm') && b[2] == b'_'
+        })
+        .collect();
+    voices.sort();
+    Ok(voices)
+}
+
 impl VoiceStyles {
     pub fn load(npz: &Path, voice: &str) -> Result<Self, EngineError> {
         let file = File::open(npz).map_err(|e| EngineError::Model(format!("não abri {}: {e}", npz.display())))?;
@@ -66,6 +82,23 @@ mod tests {
 
     /// A .npz holding one float32 array of shape (rows, 1, 256) named `name.npy`.
     fn npz_with(name: &str, rows: usize) -> tempfile::NamedTempFile {
+        npz_with_all(&[name], rows)
+    }
+
+    /// Same, one array per name.
+    fn npz_with_all(names: &[&str], rows: usize) -> tempfile::NamedTempFile {
+        let npy = npy_bytes(rows);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
+        for name in names {
+            zip.start_file(format!("{name}.npy"), zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(&npy).unwrap();
+        }
+        zip.finish().unwrap();
+        file
+    }
+
+    fn npy_bytes(rows: usize) -> Vec<u8> {
         let mut header = format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({rows}, 1, {STYLE_DIM}), }}");
         while (10 + header.len() + 1) % 64 != 0 {
             header.push(' ');
@@ -79,12 +112,13 @@ mod tests {
                 npy.extend_from_slice(&((r * 1000 + c) as f32).to_le_bytes());
             }
         }
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
-        zip.start_file(format!("{name}.npy"), zip::write::SimpleFileOptions::default()).unwrap();
-        zip.write_all(&npy).unwrap();
-        zip.finish().unwrap();
-        file
+        npy
+    }
+
+    #[test]
+    fn lists_only_english_voices_sorted() {
+        let f = npz_with_all(&["pf_dora", "am_adam", "af_bella", "zm_yunxi"], 1);
+        assert_eq!(list_english_voices(f.path()).unwrap(), ["af_bella", "am_adam"]);
     }
 
     #[test]
