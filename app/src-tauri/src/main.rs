@@ -3,10 +3,15 @@
 
 mod audio_swap;
 mod engine_host;
+mod overlay;
 
 fn main() {
     tauri::Builder::default()
         .manage(engine_host::AppState::new())
+        .setup(|app| {
+            overlay::prepare(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             engine_host::ui_ready,
             engine_host::get_profiles,

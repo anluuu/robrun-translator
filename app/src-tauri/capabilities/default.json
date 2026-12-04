@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "The main window listens to engine events, calls the engine commands, and grows for the effects drawer.",
-  "windows": ["main"],
+  "description": "The main window listens to engine events, calls the engine commands, and grows for the effects drawer; the status window only listens.",
+  "windows": ["main", "overlay"],
   "permissions": ["core:default", "core:window:allow-set-size"]
 }

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use rrt_engine::asr::Asr;
 use rrt_engine::devices::{DeviceInfo, list_devices};
 use rrt_engine::focus::{FocusRule, FocusWatcher};
+use rrt_engine::overlay::OverlayModel;
 use rrt_engine::keys::{Action, Key, KeyEvent, KeyPoller, SharedKey, TalkEvent, TapKeys, action_for};
 use rrt_engine::output::{MixPlayer, OutputSide, Route, SoundState};
 use rrt_engine::pipeline::{Input, Notification, Pipeline, PipelineConfig, SharedHint};
@@ -23,6 +24,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::audio_swap::{AudioParts, AudioSet, RELEASE_T_TO_SWAP, plan_swap};
+use crate::overlay;
 
 /// Extra recording after T is released, so the last word is not cut.
 const RELEASE_TAIL: Duration = Duration::from_millis(200);
@@ -31,7 +33,6 @@ const PREVIEW_TEXT: &str = "Enemy on the left, let's push together.";
 const NOT_READY: &str = "Ainda carregando os modelos…";
 const RELEASE_T_FIRST: &str = "Solte o T antes de testar.";
 const SWAPPING_DEVICES: &str = "Trocando os dispositivos, aperte de novo.";
-const FOCUS_EVERY: Duration = Duration::from_millis(100);
 
 type Notify = Arc<dyn Fn(Notification) + Send + Sync>;
 
@@ -71,6 +72,11 @@ impl EngineParts {
     fn reserved(&self) -> Vec<(Key, &'static str)> {
         lock(&self.settings).reserved_keys()
     }
+}
+
+/// "🎩 Michael", as the status window shows the profile.
+fn profile_label(profile: &Profile) -> String {
+    format!("{} {}", profile.emoji, profile.name)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -149,6 +155,8 @@ pub struct AppState {
     /// The main window was brought over the game by the summon key (Esc sends it back).
     summoned: AtomicBool,
     sounds: Mutex<Sounds>,
+    /// What the status window over the game shows; fed by every notification.
+    overlay: Arc<Mutex<OverlayModel>>,
 }
 
 impl AppState {
@@ -170,6 +178,7 @@ impl AppState {
             live_hold: AtomicBool::new(false),
             summoned: AtomicBool::new(false),
             sounds: Mutex::new(Sounds::default()),
+            overlay: Arc::new(Mutex::new(OverlayModel::new())),
         })
     }
 
@@ -539,8 +548,10 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     tts.warm_up(&VoiceSpec::from(&state.active_profile()))?;
 
     let notify: Notify = {
-        let app = app.clone();
+        let (app, state) = (app.clone(), state.clone());
         Arc::new(move |note| {
+            let label = profile_label(&state.active_profile());
+            lock(&state.overlay).on_notification(&note, &label, Instant::now());
             let _ = app.emit("engine://notification", note);
         })
     };
@@ -573,7 +584,7 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     let taps = TapKeys::new(watched_taps(profile_key.get(), summon_key.get(), &state.sounds().board));
     let focus_rule = Arc::new(FocusRule::new(settings.only_when_game_focused, &settings.game_process));
     let mut focus = FocusWatcher::new(focus_rule.clone());
-    spawn_focus_events(app, focus_rule.clone())?;
+    overlay::spawn_status_thread(app, focus_rule.clone(), state.overlay.clone())?;
 
     // Taps (profile, sounds, stop) run on their own thread: they take the soundboard and
     // profile locks, and the key thread must never wait, or a T release (ending live voice on
@@ -593,10 +604,14 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
                     let action = action_for(key, profile_key.get(), &state.sounds().board);
                     match action {
                         Some(Action::Profile) => {
-                            let _ = state.change_profiles(&app, |book| {
+                            let changed = state.change_profiles(&app, |book| {
                                 book.next();
                                 Ok(())
                             });
+                            if let Ok(book) = changed {
+                                let label = profile_label(book.active_profile());
+                                lock(&state.overlay).on_profile(&label, Instant::now());
+                            }
                         }
                         Some(Action::StopSound) => player.stop_sound(),
                         Some(Action::Sound(index)) => {
@@ -685,25 +700,4 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
         taps,
         _keys: keys,
     })
-}
-
-/// Tells the window who has the focus (`engine://focus`), checked every 100 ms, sent on change.
-fn spawn_focus_events(app: &AppHandle, rule: Arc<FocusRule>) -> Result<(), EngineError> {
-    let app = app.clone();
-    std::thread::Builder::new()
-        .name("focus".into())
-        .spawn(move || {
-            let mut watcher = FocusWatcher::new(rule);
-            let mut last = None;
-            loop {
-                let now = watcher.foreground();
-                if last != Some(now) {
-                    let _ = app.emit("engine://focus", now);
-                    last = Some(now);
-                }
-                std::thread::sleep(FOCUS_EVERY);
-            }
-        })
-        .map(|_| ())
-        .map_err(|e| EngineError::Device(format!("thread do foco: {e}")))
 }
