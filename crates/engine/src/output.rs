@@ -226,12 +226,8 @@ impl State {
 
     /// Marks a side gone: its queued clips count as finished there, and it is never used again.
     fn kill(&mut self, i: usize, preview_hint: bool, acts: &mut Vec<Act>) {
-        // Events it reported before dying still count (a clip that finished there is finished).
-        self.handle_events(i, acts);
-        self.sides[i].dead = true;
+        let dropped = self.stop_side(i, acts);
         let name = self.sides[i].out.name().to_string();
-        let mut dropped = Vec::new();
-        self.sides[i].out.with_core(&mut |core| dropped = core.drop_all());
         let preview = preview_hint
             || dropped.iter().any(|id| self.clips.get(id).is_some_and(|c| c.route == Route::HeadsetOnly));
         let message = if !self.sides[i].headset {
@@ -247,6 +243,21 @@ impl State {
         // The warning goes out before the phrases finish: whoever waits for a phrase to end
         // (the window going back to "pronto") already has the reason.
         acts.push(Act::Warn(message));
+        self.finish_side(i, dropped, acts);
+    }
+
+    /// Marks a side as never used again and empties it; returns the clips it was still holding.
+    fn stop_side(&mut self, i: usize, acts: &mut Vec<Act>) -> Vec<ClipId> {
+        // Events it reported before stopping still count (a clip that finished there is finished).
+        self.handle_events(i, acts);
+        self.sides[i].dead = true;
+        let mut dropped = Vec::new();
+        self.sides[i].out.with_core(&mut |core| dropped = core.drop_all());
+        dropped
+    }
+
+    /// The clips a stopped side was holding count as finished there; its sound ends.
+    fn finish_side(&mut self, i: usize, dropped: Vec<ClipId>, acts: &mut Vec<Act>) {
         for id in dropped {
             self.side_finished(id, acts);
         }
@@ -254,6 +265,19 @@ impl State {
             self.sound_reporter = None;
             acts.push(Act::Sound(SoundState { playing: None, progress: 0.0 }));
         }
+    }
+
+    /// Swaps every output: the old ones finish like a dead side, without a warning.
+    fn replace(&mut self, sides: Vec<Side>, acts: &mut Vec<Act>) {
+        for i in 0..self.sides.len() {
+            if !self.sides[i].dead {
+                let dropped = self.stop_side(i, acts);
+                self.finish_side(i, dropped, acts);
+            }
+        }
+        self.sides = sides;
+        self.sound_reporter = None;
+        self.warned.clear();
     }
 
     fn started(&mut self, id: ClipId, acts: &mut Vec<Act>) {
@@ -368,6 +392,13 @@ impl Inner {
     }
 }
 
+/// The CABLE first, then the headset if there is one.
+fn new_sides(cable: Arc<dyn OutputSide>, headset: Option<Arc<dyn OutputSide>>) -> Vec<Side> {
+    let mut sides = vec![Side { out: cable, headset: false, dead: false }];
+    sides.extend(headset.map(|out| Side { out, headset: true, dead: false }));
+    sides
+}
+
 /// Feeds the CABLE and headset mixers: phrases (FIFO), soundboard sounds (one at a time).
 pub struct MixPlayer {
     inner: Arc<Inner>,
@@ -380,11 +411,9 @@ impl MixPlayer {
         warn: impl Fn(String) + Send + Sync + 'static,
         on_sound: impl Fn(SoundState) + Send + Sync + 'static,
     ) -> MixPlayer {
-        let mut sides = vec![Side { out: cable, headset: false, dead: false }];
-        sides.extend(headset.map(|out| Side { out, headset: true, dead: false }));
         let inner = Arc::new(Inner {
             state: Mutex::new(State {
-                sides,
+                sides: new_sides(cable, headset),
                 clips: HashMap::new(),
                 next_id: 1,
                 sound_reporter: None,
@@ -454,6 +483,12 @@ impl MixPlayer {
                 side.out.with_core(&mut |core| core.stop_sound());
             }
         });
+    }
+
+    /// Plays on new outputs from now on (a device change). What the old ones still held
+    /// counts as finished, so no phrase waits forever; a sound playing there stops.
+    pub fn replace_outputs(&self, cable: Arc<dyn OutputSide>, headset: Option<Arc<dyn OutputSide>>) {
+        self.inner.with_state(|state, acts| state.replace(new_sides(cable, headset), acts));
     }
 
     /// New volumes for the CABLE and the headset, from the next rendered buffer.
@@ -826,6 +861,55 @@ mod tests {
         assert_eq!(states.first().unwrap().playing.as_deref(), Some("Buzina"));
         assert!(states.iter().any(|s| s.progress >= 0.5 && s.playing.is_some()), "{states:?}");
         assert_eq!(states.last().unwrap().playing, None);
+    }
+
+    #[test]
+    fn replacing_outputs_finishes_what_was_playing() {
+        let (log, warnings) = (Log::default(), Log::default());
+        let (cable, headset) = (FakeSide::new(24_000), FakeSide::new(24_000));
+        let p = player(&cable, Some(&headset), &warnings);
+        let done = enqueue(&p, &log, 1, Route::Game);
+        let (new_cable, new_headset) = (FakeSide::new(24_000), FakeSide::new(24_000));
+        p.replace_outputs(side(&new_cable), Some(side(&new_headset)));
+        wait(&done);
+        assert!(warnings.lock().unwrap().is_empty(), "{:?}", warnings.lock().unwrap());
+        assert_eq!(heard(&cable.render(8)), 0, "the old CABLE lost its queue");
+        let next = enqueue(&p, &log, 2, Route::Game);
+        assert_eq!(heard(&new_cable.render(8)), 4);
+        assert_eq!(heard(&new_headset.render(8)), 4);
+        wait(&next);
+        assert_eq!(heard(&headset.render(8)), 0, "the old headset gets nothing new");
+    }
+
+    #[test]
+    fn replacing_outputs_stops_the_sound_and_tells_the_window() {
+        let warnings = Log::default();
+        let states = Arc::new(Mutex::new(Vec::<SoundState>::new()));
+        let s = states.clone();
+        let cable = FakeSide::new(24_000);
+        let w = warnings.clone();
+        let p = MixPlayer::new(side(&cable), None, move |m| w.lock().unwrap().push(m), move |st| s.lock().unwrap().push(st));
+        p.play_sound("Buzina", Arc::new(vec![0.25; 24_000]), 24_000, Route::Game);
+        let new_cable = FakeSide::new(24_000);
+        p.replace_outputs(side(&new_cable), None);
+        assert_eq!(states.lock().unwrap().last().unwrap().playing, None);
+        assert_eq!(heard(&cable.render(100)), 0);
+        assert_eq!(heard(&new_cable.render(100)), 0, "the sound does not move to the new CABLE");
+        assert!(warnings.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn replacing_with_no_headset_plays_game_clips_on_the_cable_only() {
+        let (log, warnings) = (Log::default(), Log::default());
+        let (cable, headset) = (FakeSide::new(24_000), FakeSide::new(24_000));
+        let p = player(&cable, Some(&headset), &warnings);
+        let new_cable = FakeSide::new(24_000);
+        p.replace_outputs(side(&new_cable), None);
+        let done = enqueue(&p, &log, 1, Route::Game);
+        assert_eq!(heard(&new_cable.render(8)), 4);
+        wait(&done);
+        assert_eq!(heard(&headset.render(8)), 0);
+        assert!(warnings.lock().unwrap().is_empty());
     }
 
     #[test]
