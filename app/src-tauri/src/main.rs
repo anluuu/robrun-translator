@@ -16,6 +16,13 @@ fn main() {
             engine_host::preview_voice,
             engine_host::test_voice_start,
             engine_host::test_voice_stop,
+            engine_host::get_translation,
+            engine_host::set_translation,
+            engine_host::get_sounds,
+            engine_host::add_sound,
+            engine_host::remove_sound,
+            engine_host::preview_sound,
+            engine_host::stop_sound,
         ])
         .run(tauri::generate_context!())
         .expect("failed to start the window");

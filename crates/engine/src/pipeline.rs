@@ -50,6 +50,8 @@ impl Synthesizer for Tts {
 pub enum Notification {
     Ready,
     Recording,
+    /// Translation off and T held: the mic goes live to the game with the profile's effects.
+    Live,
     Translating,
     Speaking { en: String, latency_ms: u64 },
     /// Playing a preview or test on the headset only (nothing goes to the game).
@@ -482,6 +484,11 @@ mod tests {
     fn notification_json_is_tagged_by_state() {
         let json = serde_json::to_string(&Notification::Speaking { en: "hi".into(), latency_ms: 5 }).unwrap();
         assert_eq!(json, r#"{"state":"Speaking","en":"hi","latency_ms":5}"#);
+    }
+
+    #[test]
+    fn live_notification_json() {
+        assert_eq!(serde_json::to_string(&Notification::Live).unwrap(), r#"{"state":"Live"}"#);
     }
 
     #[test]

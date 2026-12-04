@@ -1,17 +1,22 @@
 //! Loads the engine in the background, wires the keys to it, and serves the window's commands.
 
-use std::sync::{Arc, Once, OnceLock};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use rrt_engine::asr::Asr;
 use rrt_engine::devices::{default_device_names, list_devices, resolve_all};
 use rrt_engine::focus::FocusWatcher;
-use rrt_engine::keys::{Key, KeyEvent, KeyPoller, TalkEvent};
-use rrt_engine::output::{MixPlayer, MixerOutput, OutputSide, Route};
+use rrt_engine::keys::{Action, ActionKeys, Key, KeyEvent, KeyPoller, SOUND_KEYS, TalkEvent, action_for};
+use rrt_engine::live::{LiveChain, LiveSink};
+use rrt_engine::output::{MixPlayer, MixerOutput, OutputSide, Route, SoundState};
 use rrt_engine::pipeline::{Input, Notification, Pipeline, PipelineConfig};
 use rrt_engine::profiles::{Profile, ProfileStore};
 use rrt_engine::recorder::{Recorder, TakeOwner};
 use rrt_engine::runtime::prepare_runtime;
+use rrt_engine::sounds::{Sound, SoundBoard, SoundEntry, decode_sound};
 use rrt_engine::tts::{Tts, VoiceSpec};
 use rrt_engine::voices::list_english_voices;
 use rrt_engine::{DataDir, EngineError, Glossary, ProfileBook, Settings};
@@ -23,6 +28,7 @@ const RELEASE_TAIL: Duration = Duration::from_millis(200);
 /// What "▶ Ouvir" says.
 const PREVIEW_TEXT: &str = "Enemy on the left, let's push together.";
 const NOT_READY: &str = "Ainda carregando os modelos…";
+const RELEASE_T_FIRST: &str = "Solte o T antes de testar.";
 
 type Notify = Arc<dyn Fn(Notification) + Send + Sync>;
 
@@ -36,8 +42,18 @@ struct Fatal {
 struct EngineParts {
     pipeline: Arc<Pipeline>,
     recorder: Arc<Recorder>,
+    player: Arc<MixPlayer>,
     notify: Notify,
+    /// Keys a new sound must not take (talk, profile, stop).
+    reserved: Vec<Key>,
     _keys: KeyPoller,
+}
+
+/// The soundboard list and its decoded audio, by file name.
+#[derive(Default)]
+struct Sounds {
+    board: SoundBoard,
+    decoded: HashMap<String, Sound>,
 }
 
 /// Shared by the commands and the engine threads.
@@ -47,6 +63,13 @@ pub struct AppState {
     /// `profiles.toml` was unreadable: shown as fatal once the UI is listening.
     load_error: Option<String>,
     engine: OnceLock<EngineParts>,
+    /// On at every start, never saved: a friend opening the app always gets the translator.
+    translation_on: AtomicBool,
+    /// T is down (game focused).
+    talk_held: AtomicBool,
+    /// The current hold of T is live voice (decided at the press).
+    live_hold: AtomicBool,
+    sounds: Mutex<Sounds>,
 }
 
 impl AppState {
@@ -58,7 +81,16 @@ impl AppState {
             Err(e) => (ProfileBook::defaults(), Some(e.to_string())),
         };
         let profiles = ProfileStore::new(profiles_path, book);
-        Arc::new(AppState { dir, profiles, load_error, engine: OnceLock::new() })
+        Arc::new(AppState {
+            dir,
+            profiles,
+            load_error,
+            engine: OnceLock::new(),
+            translation_on: AtomicBool::new(true),
+            talk_held: AtomicBool::new(false),
+            live_hold: AtomicBool::new(false),
+            sounds: Mutex::new(Sounds::default()),
+        })
     }
 
     fn active_profile(&self) -> Profile {
@@ -67,6 +99,10 @@ impl AppState {
 
     fn engine(&self) -> Result<&EngineParts, String> {
         self.engine.get().ok_or_else(|| NOT_READY.to_string())
+    }
+
+    fn sounds(&self) -> MutexGuard<'_, Sounds> {
+        self.sounds.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Applies `change`, saves, and tells the window. A failed save keeps the change in memory
@@ -85,6 +121,53 @@ impl AppState {
                 let _ = app.emit("engine://profiles", book);
             })
             .map_err(|e| e.to_string())
+    }
+
+    /// Reads `sounds.toml` and decodes every sound. Returns warnings for the window. An invalid
+    /// file is set aside as `sounds.toml.bad` (so a later save cannot destroy it) and the
+    /// soundboard starts empty.
+    fn load_sounds(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let path = self.dir.sounds_file();
+        let board = match SoundBoard::load(&path) {
+            Ok(board) => board,
+            Err(e) => {
+                let bad = path.with_extension("toml.bad");
+                let _ = std::fs::rename(&path, &bad);
+                warnings.push(format!("{e}. O soundboard começou vazio; o arquivo antigo ficou em {}.", bad.display()));
+                SoundBoard::default()
+            }
+        };
+        let mut decoded = HashMap::new();
+        for (i, entry) in board.sounds.iter().enumerate() {
+            match decode_sound(&board.path_of(&self.dir, i)) {
+                Ok((sound, _)) => {
+                    decoded.insert(entry.file.clone(), sound);
+                }
+                Err(e) => warnings.push(format!("O som \"{}\" não vai tocar: {e}", entry.name)),
+            }
+        }
+        *self.sounds() = Sounds { board, decoded };
+        warnings
+    }
+
+    fn play_sound(&self, player: &MixPlayer, index: usize, route: Route) -> Result<(), String> {
+        let sounds = self.sounds();
+        let entry = sounds.board.sounds.get(index).ok_or("esse som não existe mais")?;
+        let sound = sounds.decoded.get(&entry.file).ok_or_else(|| format!("O som \"{}\" não pôde ser lido.", entry.name))?;
+        player.play_sound(&entry.name, sound.samples.clone(), sound.rate, route);
+        Ok(())
+    }
+
+    /// Saves the list (a failure is a warning; the change stays in memory) and tells the window.
+    fn sounds_changed(&self, app: &AppHandle, sounds: &Sounds) -> Vec<SoundEntry> {
+        if let Err(e) = sounds.board.save(&self.dir.sounds_file()) {
+            let message = format!("não consegui salvar o soundboard: {e}");
+            let _ = app.emit("engine://notification", Notification::Warning { message });
+        }
+        let list = sounds.board.sounds.clone();
+        let _ = app.emit("engine://sounds", &list);
+        list
     }
 }
 
@@ -162,8 +245,8 @@ pub fn preview_voice(state: State<'_, Arc<AppState>>, profile: Profile) -> Resul
 pub fn test_voice_start(state: State<'_, Arc<AppState>>, profile: Profile) -> Result<(), String> {
     profile.validate().map_err(|e| e.to_string())?;
     let engine = state.engine()?;
-    if !engine.recorder.start(TakeOwner::VoiceTest) {
-        return Err("Solte o T antes de testar.".into());
+    if state.talk_held.load(Ordering::SeqCst) || !engine.recorder.start(TakeOwner::VoiceTest) {
+        return Err(RELEASE_T_FIRST.into());
     }
     (engine.notify)(Notification::Recording);
     Ok(())
@@ -183,6 +266,84 @@ pub fn test_voice_stop(state: State<'_, Arc<AppState>>, profile: Profile) -> Res
         Err(e) => notify(Notification::Error { message: e.to_string() }),
     });
     invalid.map_or(Ok(()), Err)
+}
+
+#[tauri::command]
+pub fn get_translation(state: State<'_, Arc<AppState>>) -> bool {
+    state.translation_on.load(Ordering::SeqCst)
+}
+
+/// The toggle card. Refused while T is held, so one hold is never half translated, half live.
+#[tauri::command]
+pub fn set_translation(state: State<'_, Arc<AppState>>, on: bool) -> Result<bool, String> {
+    if state.talk_held.load(Ordering::SeqCst) {
+        return Err("Solte o T antes de trocar.".into());
+    }
+    state.translation_on.store(on, Ordering::SeqCst);
+    Ok(on)
+}
+
+#[tauri::command]
+pub fn get_sounds(state: State<'_, Arc<AppState>>) -> Vec<SoundEntry> {
+    state.sounds().board.sounds.clone()
+}
+
+/// A file dropped on the window. Decoding can take a moment, so this runs off the UI thread.
+#[tauri::command]
+pub async fn add_sound(app: AppHandle, state: State<'_, Arc<AppState>>, path: String) -> Result<Vec<SoundEntry>, String> {
+    let reserved = state.engine()?.reserved.clone();
+    let mut sounds = state.sounds();
+    let (index, warning) = sounds.board.add(&state.dir, &PathBuf::from(&path), &reserved).map_err(|e| e.to_string())?;
+    let copy = sounds.board.path_of(&state.dir, index);
+    match decode_sound(&copy) {
+        Ok((sound, _)) => {
+            let file = sounds.board.sounds[index].file.clone();
+            sounds.decoded.insert(file, sound);
+        }
+        Err(e) => {
+            let _ = sounds.board.remove(&state.dir, index);
+            return Err(e.to_string());
+        }
+    }
+    if let Some(message) = warning {
+        let _ = app.emit("engine://notification", Notification::Warning { message });
+    }
+    Ok(state.sounds_changed(&app, &sounds))
+}
+
+#[tauri::command]
+pub fn remove_sound(app: AppHandle, state: State<'_, Arc<AppState>>, index: usize) -> Result<Vec<SoundEntry>, String> {
+    let mut sounds = state.sounds();
+    let file = sounds.board.sounds.get(index).map(|s| s.file.clone()).ok_or("esse som não existe mais")?;
+    sounds.board.remove(&state.dir, index).map_err(|e| e.to_string())?;
+    sounds.decoded.remove(&file);
+    Ok(state.sounds_changed(&app, &sounds))
+}
+
+/// A click on a sound: the headset only.
+#[tauri::command]
+pub fn preview_sound(state: State<'_, Arc<AppState>>, index: usize) -> Result<(), String> {
+    let engine = state.engine()?;
+    state.play_sound(&engine.player, index, Route::HeadsetOnly)
+}
+
+#[tauri::command]
+pub fn stop_sound(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.engine()?.player.stop_sound();
+    Ok(())
+}
+
+/// Where live voice goes while translation is off.
+struct LiveOutputs {
+    cable: LiveSink,
+    cable_rate: u32,
+    monitor: Option<LiveSink>,
+}
+
+impl LiveOutputs {
+    fn chain(&self, mic_rate: u32, profile: &Profile) -> LiveChain {
+        LiveChain::new(mic_rate, self.cable_rate, profile, self.cable.clone(), self.monitor.clone())
+    }
 }
 
 fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineError> {
@@ -217,41 +378,81 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
         let notify = notify.clone();
         move |message: String| notify(Notification::Warning { message })
     };
+    let on_sound = {
+        let app = app.clone();
+        move |sound: SoundState| {
+            let _ = app.emit("engine://sound", sound);
+        }
+    };
     let player = Arc::new(MixPlayer::new(
         cable_out.clone(),
         headset_out.clone().map(|h| h as Arc<dyn OutputSide>),
         warn,
-        |_| {},
+        on_sound,
     ));
     let pipeline = Arc::new(Pipeline::new(
         Box::new((asr, glossary.hint())),
         Box::new(tts),
-        player,
+        player.clone(),
         PipelineConfig { min_speech_s: settings.min_speech_s, no_speech_threshold: settings.no_speech_threshold },
         notify.clone(),
     ));
     let recorder = Arc::new(Recorder::open(&devices.mic, settings.max_speech_s)?);
 
-    let talk_key = Key::parse(&settings.talk_key)
-        .ok_or_else(|| EngineError::Settings(format!("tecla inválida: {}", settings.talk_key)))?;
-    let profile_key = Key::parse(&settings.profile_key)
-        .ok_or_else(|| EngineError::Settings(format!("tecla inválida: {}", settings.profile_key)))?;
+    // Live voice on the headset only when asked for, and only at the CABLE's rate (one chain
+    // feeds both rings).
+    let mut monitor_problem = None;
+    let monitor = match (&headset_out, settings.monitor_live_voice) {
+        (Some(h), true) if h.rate() == cable_out.rate() => Some(h.live_sink()),
+        (Some(_), true) => {
+            monitor_problem =
+                Some("monitor_live_voice desligado: o fone usa outra taxa de amostragem que o CABLE.".to_string());
+            None
+        }
+        _ => None,
+    };
+    let live = LiveOutputs { cable: cable_out.live_sink(), cable_rate: cable_out.rate(), monitor };
+
+    let sound_warnings = state.load_sounds();
+
+    let parse = |value: &str| Key::parse(value).ok_or_else(|| EngineError::Settings(format!("tecla inválida: {value}")));
+    let talk_key = parse(&settings.talk_key)?;
+    let action_keys = ActionKeys { profile: parse(&settings.profile_key)?, stop_sound: parse(&settings.stop_sound_key)? };
+    let reserved = settings.reserved_keys();
+    let taps: Vec<Key> = [action_keys.profile, action_keys.stop_sound]
+        .into_iter()
+        .chain(SOUND_KEYS.iter().filter_map(|k| Key::parse(k)).filter(|k| !reserved.contains(k)))
+        .collect();
     let only_when_focused = settings.only_when_game_focused;
     let mut focus = FocusWatcher::new(&settings.game_process);
     let keys = {
-        let (recorder, pipeline, notify) = (recorder.clone(), pipeline.clone(), notify.clone());
+        let (recorder, pipeline, notify, player) = (recorder.clone(), pipeline.clone(), notify.clone(), player.clone());
         let (app, state) = (app.clone(), state.clone());
         KeyPoller::spawn(
             talk_key,
-            vec![profile_key],
+            taps,
             move || !only_when_focused || focus.game_focused(),
             move |event| match event {
                 KeyEvent::Talk(TalkEvent::Pressed) => {
-                    if recorder.start(TakeOwner::TalkKey) {
-                        notify(Notification::Recording);
+                    state.talk_held.store(true, Ordering::SeqCst);
+                    if state.translation_on.load(Ordering::SeqCst) {
+                        if recorder.start(TakeOwner::TalkKey) {
+                            notify(Notification::Recording);
+                        }
+                    } else {
+                        recorder.set_live(Some(live.chain(recorder.rate(), &state.active_profile())));
+                        state.live_hold.store(true, Ordering::SeqCst);
+                        notify(Notification::Live);
                     }
                 }
+                // Also sent when the game loses focus while T is held.
                 KeyEvent::Talk(TalkEvent::Released(at)) => {
+                    state.talk_held.store(false, Ordering::SeqCst);
+                    if state.live_hold.swap(false, Ordering::SeqCst) {
+                        recorder.release_live();
+                        notify(Notification::Ready);
+                        return;
+                    }
                     let (pipeline, notify) = (pipeline.clone(), notify.clone());
                     let profile = state.active_profile();
                     recorder.stop_after(TakeOwner::TalkKey, RELEASE_TAIL, move |result| match result {
@@ -259,19 +460,30 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
                         Err(e) => notify(Notification::Error { message: e.to_string() }),
                     });
                 }
-                KeyEvent::Tap(key) if key == profile_key => {
-                    let _ = state.change_profiles(&app, |book| {
-                        book.next();
-                        Ok(())
-                    });
+                KeyEvent::Tap(key) => {
+                    let action = action_for(key, &action_keys, &state.sounds().board);
+                    match action {
+                        Some(Action::Profile) => {
+                            let _ = state.change_profiles(&app, |book| {
+                                book.next();
+                                Ok(())
+                            });
+                        }
+                        Some(Action::StopSound) => player.stop_sound(),
+                        Some(Action::Sound(index)) => {
+                            if let Err(message) = state.play_sound(&player, index, Route::Game) {
+                                notify(Notification::Warning { message });
+                            }
+                        }
+                        None => {}
+                    }
                 }
-                KeyEvent::Tap(_) => {}
             },
         )
     };
     notify(Notification::Ready);
-    if let Some(message) = headset_problem {
+    for message in headset_problem.into_iter().chain(monitor_problem).chain(sound_warnings) {
         notify(Notification::Warning { message });
     }
-    Ok(EngineParts { pipeline, recorder, notify, _keys: keys })
+    Ok(EngineParts { pipeline, recorder, player, notify, reserved, _keys: keys })
 }
