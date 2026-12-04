@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use rrt_engine::EngineError;
 use rrt_engine::focus::{FocusRule, FocusWatcher, Foreground};
 use rrt_engine::overlay::{OverlayModel, OverlayView};
-use rrt_engine::screen::{foreground_work_area, never_activate, show_without_activating};
+use rrt_engine::screen::{foreground_work_area, hide_window, never_activate, show_without_activating};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 const LABEL: &str = "overlay";
@@ -64,7 +64,7 @@ pub fn spawn_status_thread(
                             // The game lost the focus: gone at once. Otherwise it fades out.
                             (Some(_), None) if !may_show => {
                                 hide_at = None;
-                                let _ = window.hide();
+                                hide(window);
                             }
                             (Some(_), None) => hide_at = Some(now + FADE),
                             (None, None) => {}
@@ -76,7 +76,7 @@ pub fn spawn_status_thread(
                     && now >= at
                 {
                     hide_at = None;
-                    let _ = window.hide();
+                    hide(window);
                 }
                 std::thread::sleep(TICK);
             }
@@ -98,5 +98,12 @@ fn show(window: &WebviewWindow) {
     }
     if let Ok(hwnd) = window.hwnd() {
         show_without_activating(hwnd.0 as isize);
+    }
+}
+
+/// Hidden the same way it was shown (see `hide_window`): never through Tauri's `hide()`.
+fn hide(window: &WebviewWindow) {
+    if let Ok(hwnd) = window.hwnd() {
+        hide_window(hwnd.0 as isize);
     }
 }

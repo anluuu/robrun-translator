@@ -9,7 +9,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, SW_SHOWNOACTIVATE, SetWindowLongPtrW, ShowWindow,
+    GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, SW_HIDE, SW_SHOWNOACTIVATE, SetWindowLongPtrW, ShowWindow,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
@@ -55,6 +55,15 @@ pub fn never_activate(own_window: isize) {
 pub fn show_without_activating(own_window: isize) {
     unsafe {
         let _ = ShowWindow(HWND(own_window as *mut c_void), SW_SHOWNOACTIVATE);
+    }
+}
+
+/// Hides our own window. Pairs with `show_without_activating`: Tauri's `hide()` would do
+/// nothing, because its window library still believes the window is hidden (it tracks a flag
+/// and skips calls that do not change it).
+pub fn hide_window(own_window: isize) {
+    unsafe {
+        let _ = ShowWindow(HWND(own_window as *mut c_void), SW_HIDE);
     }
 }
 
