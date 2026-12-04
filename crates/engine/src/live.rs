@@ -195,6 +195,71 @@ mod tests {
         assert_eq!(heard, sent);
     }
 
+    /// Mic → live chain (Robô: pitch and robot run) → **headset** for 3 s; never opens the CABLE.
+    /// Latency per sample = when it was pulled into the output buffer − when its mic block was
+    /// pushed, from the ring's running totals (polled every 1 ms), plus the pitch shifter's
+    /// worst-case delay, which the totals cannot see.
+    #[test]
+    #[ignore = "audio"]
+    fn live_latency_on_headset() {
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+
+        use crate::devices::{default_device_names, list_devices, resolve_all};
+        use crate::output::{MixerOutput, OutputSide};
+        use crate::pitch::PitchShifter;
+        use crate::recorder::Recorder;
+        use crate::{DataDir, Settings};
+
+        let s = Settings::load(&DataDir::resolve().settings_file()).unwrap();
+        let (def_in, def_out) = default_device_names();
+        let d = resolve_all(&s, &list_devices(), def_in.as_deref(), def_out.as_deref()).unwrap();
+        let headset = d.headset.unwrap();
+        assert_ne!(headset, d.cable);
+        assert!(!headset.to_uppercase().contains("CABLE"), "{headset}");
+
+        let out = MixerOutput::open(&headset, 0.3).unwrap();
+        let recorder = Recorder::open(&d.mic, 20.0).unwrap();
+        let robot = profile("Robô");
+        let sink = out.live_sink();
+        let stats = sink.lock().unwrap().stats();
+        recorder.set_live(Some(LiveChain::new(recorder.rate(), out.rate(), &robot, sink, None)));
+
+        let start = Instant::now();
+        let mut polls = Vec::new();
+        while start.elapsed() < Duration::from_secs(3) {
+            polls.push((start.elapsed(), stats.pushed.load(Ordering::Relaxed), stats.pulled.load(Ordering::Relaxed)));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        recorder.release_live();
+        assert!(out.alive());
+
+        let pitch_ms = PitchShifter::new(robot.pitch, out.rate()).latency_samples() as f64 * 1000.0 / out.rate() as f64;
+        let mut lat: Vec<f64> = Vec::new();
+        let mut last_pulled = 0;
+        for &(t, _, pulled) in &polls {
+            if pulled > last_pulled {
+                // The oldest sample of this pull waited longest: it is the one to time.
+                let oldest = last_pulled + 1;
+                last_pulled = pulled;
+                if let Some(&(pushed_at, _, _)) = polls.iter().find(|p| p.1 >= oldest) {
+                    lat.push((t.as_secs_f64() - pushed_at.as_secs_f64()) * 1000.0 + pitch_ms);
+                }
+            }
+        }
+        assert!(lat.len() > 50, "live voice barely played: {} pulls", lat.len());
+        lat.sort_by(f64::total_cmp);
+        let (median, max) = (lat[lat.len() / 2], lat[lat.len() - 1]);
+        eprintln!(
+            "live latency: median {median:.1} ms, max {max:.1} ms (incl. pitch {pitch_ms:.1} ms), mic {} Hz → headset {} Hz, {} pulls",
+            recorder.rate(),
+            out.rate(),
+            lat.len()
+        );
+        assert!(median <= 50.0, "median {median:.1} ms");
+        assert!(max <= 70.0, "max {max:.1} ms");
+    }
+
     #[test]
     fn profile_effects_apply_live() {
         let input: Vec<f32> = (0..RATE as usize / 2).map(|i| (i as f32 * 300.0 * TAU / RATE as f32).sin() * 0.4).collect();

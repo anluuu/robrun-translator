@@ -4,6 +4,7 @@
 //! events it reports are handled on another thread (see `output`).
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
@@ -141,12 +142,21 @@ impl LiveRing {
         let cap = ((LIVE_MAX_S * rate as f32) as usize).max(1);
         let (prod, cons) = HeapRb::<f32>::new(cap).split();
         let prime = ((LIVE_PRIME_S * rate as f32) as usize).min(cap);
-        (LiveProducer { prod }, LiveConsumer { cons, prime, primed: false })
+        let stats = Arc::new(LiveStats::default());
+        (LiveProducer { prod, stats: stats.clone() }, LiveConsumer { cons, prime, primed: false, stats })
     }
+}
+
+/// Running totals of live samples queued and played, to measure live latency.
+#[derive(Debug, Default)]
+pub struct LiveStats {
+    pub pushed: AtomicU64,
+    pub pulled: AtomicU64,
 }
 
 pub struct LiveProducer {
     prod: HeapProd<f32>,
+    stats: Arc<LiveStats>,
 }
 
 /// The producer end of an output's live ring, shared so each hold of T can feed it in turn.
@@ -157,7 +167,12 @@ impl LiveProducer {
     /// Queues what fits; past 30 ms the newest samples are dropped (the consumer side owns the
     /// oldest), which bounds the delay the same way.
     pub fn push(&mut self, samples: &[f32]) {
-        self.prod.push_slice(samples);
+        let n = self.prod.push_slice(samples);
+        self.stats.pushed.fetch_add(n as u64, Ordering::Relaxed);
+    }
+
+    pub fn stats(&self) -> Arc<LiveStats> {
+        self.stats.clone()
     }
 }
 
@@ -165,6 +180,7 @@ pub struct LiveConsumer {
     cons: HeapCons<f32>,
     prime: usize,
     primed: bool,
+    stats: Arc<LiveStats>,
 }
 
 impl LiveConsumer {
@@ -181,6 +197,7 @@ impl LiveConsumer {
             self.primed = true;
         }
         let n = self.cons.pop_slice(out);
+        self.stats.pulled.fetch_add(n as u64, Ordering::Relaxed);
         if n < out.len() {
             self.primed = false;
         }
@@ -335,6 +352,17 @@ mod tests {
         assert_eq!(cons.pull(&mut out), 120);
         prod.push(&vec![0.3; 100]);
         assert_eq!(cons.pull(&mut out), 0, "after running dry it waits again");
+    }
+
+    #[test]
+    fn live_ring_counts_what_went_through() {
+        let (mut prod, mut cons) = LiveRing::new(RATE);
+        let stats = prod.stats();
+        prod.push(&vec![0.1; 600]);
+        prod.push(&vec![0.1; 2000]); // only 840 more fit (30 ms = 1440)
+        cons.pull(&mut vec![0.0; 1000]);
+        assert_eq!(stats.pushed.load(std::sync::atomic::Ordering::Relaxed), 1440);
+        assert_eq!(stats.pulled.load(std::sync::atomic::Ordering::Relaxed), 1000);
     }
 
     #[test]
