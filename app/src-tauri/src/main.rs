@@ -4,6 +4,7 @@
 mod audio_swap;
 mod engine_host;
 mod overlay;
+mod setup_flow;
 
 fn main() {
     tauri::Builder::default()
