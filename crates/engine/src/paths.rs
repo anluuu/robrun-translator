@@ -1,6 +1,6 @@
 //! Where models, runtime DLLs and user files live.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct DataDir {
@@ -29,17 +29,26 @@ impl DataDir {
     pub fn kokoro_voices(&self) -> PathBuf {
         self.root.join("models/kokoro/voices-v1.0.bin")
     }
-    pub fn kokoro_vocab(&self) -> PathBuf {
-        self.root.join("models/kokoro/vocab.json")
-    }
     pub fn runtime_dir(&self) -> PathBuf {
         self.root.join("runtime")
     }
-    pub fn espeak_dll(&self) -> PathBuf {
-        self.root.join("espeak/espeak-ng.dll")
+    /// The installer puts espeak next to the exe; dev builds keep it in the data dir.
+    pub fn espeak_dir(&self) -> PathBuf {
+        let exe = std::env::current_exe().ok();
+        self.espeak_dir_in(exe.as_deref().and_then(Path::parent))
     }
+    pub fn espeak_dir_in(&self, exe_dir: Option<&Path>) -> PathBuf {
+        match exe_dir.map(|d| d.join("espeak")) {
+            Some(dir) if dir.join("espeak-ng.dll").is_file() => dir,
+            _ => self.root.join("espeak"),
+        }
+    }
+    pub fn espeak_dll(&self) -> PathBuf {
+        self.espeak_dir().join("espeak-ng.dll")
+    }
+    /// The folder that contains `espeak-ng-data`.
     pub fn espeak_data_parent(&self) -> PathBuf {
-        self.root.join("espeak")
+        self.espeak_dir()
     }
     pub fn settings_file(&self) -> PathBuf {
         self.root.join("settings.toml")
@@ -56,5 +65,20 @@ impl DataDir {
     /// Copies of the soundboard's files (the user's originals may move).
     pub fn sounds_dir(&self) -> PathBuf {
         self.root.join("sounds")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn espeak_next_to_the_exe_wins() {
+        let (exe, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dir = DataDir { root: data.path().to_path_buf() };
+        assert_eq!(dir.espeak_dir_in(Some(exe.path())), data.path().join("espeak"));
+        std::fs::create_dir_all(exe.path().join("espeak")).unwrap();
+        std::fs::write(exe.path().join("espeak/espeak-ng.dll"), b"x").unwrap();
+        assert_eq!(dir.espeak_dir_in(Some(exe.path())), exe.path().join("espeak"));
     }
 }

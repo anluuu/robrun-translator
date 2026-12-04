@@ -23,6 +23,8 @@ const SILENCE_MARGIN_S: f32 = 0.03;
 
 /// ONNX Runtime allows one environment per process, so it is created once and shared.
 static ORT_ENV: Mutex<Option<Environment>> = Mutex::new(None);
+/// Kokoro's phoneme → token table (small and fixed, so it ships inside the program).
+const VOCAB: &str = include_str!("../assets/kokoro-vocab.json");
 
 fn model_err(what: impl std::fmt::Display) -> EngineError {
     EngineError::Model(format!("Kokoro: {what}"))
@@ -98,11 +100,8 @@ impl Tts {
         if !voices_file.is_file() {
             return Err(model_err(format!("não encontrei {}", voices_file.display())));
         }
-        let vocab_path = dir.kokoro_vocab();
-        let vocab_text = std::fs::read_to_string(&vocab_path)
-            .map_err(|e| model_err(format!("não li {}: {e}", vocab_path.display())))?;
         let vocab_json: HashMap<String, i64> =
-            serde_json::from_str(&vocab_text).map_err(|e| model_err(format!("{}: {e}", vocab_path.display())))?;
+            serde_json::from_str(VOCAB).map_err(|e| model_err(format!("vocabulário da Kokoro: {e}")))?;
         let vocab = vocab_json.into_iter().filter_map(|(k, v)| k.chars().next().map(|c| (c, v))).collect();
         let espeak = Espeak::load(&dir.espeak_dll(), &dir.espeak_data_parent(), "en-us")?;
 
