@@ -62,6 +62,13 @@ pub(crate) fn find_device(name: &str, output: bool) -> Result<cpal::Device, Engi
         .ok_or_else(|| EngineError::Device(format!("o dispositivo \"{name}\" sumiu (desconectado?)")))
 }
 
+/// Whether a stream error means the device is gone. A glitch (Windows late with a buffer,
+/// common while the game loads the PC), an automatic reroute or a moment of "busy" is not:
+/// the stream keeps running.
+pub(crate) fn stream_error_is_fatal(kind: cpal::ErrorKind) -> bool {
+    !matches!(kind, cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::DeviceBusy)
+}
+
 /// Keeps a cpal stream alive on its own thread (streams are not `Send` on every backend)
 /// until the guard is dropped. `build` runs on that thread and may hand a value back.
 pub(crate) struct StreamGuard {
@@ -127,6 +134,20 @@ pub fn resolve_all(
 mod tests {
     use super::*;
     use crate::Settings;
+
+    #[test]
+    fn glitches_and_reroutes_are_not_fatal() {
+        for kind in [cpal::ErrorKind::Xrun, cpal::ErrorKind::DeviceChanged, cpal::ErrorKind::DeviceBusy] {
+            assert!(!stream_error_is_fatal(kind), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn losing_the_device_is_fatal() {
+        for kind in [cpal::ErrorKind::DeviceNotAvailable, cpal::ErrorKind::StreamInvalidated, cpal::ErrorKind::Other] {
+            assert!(stream_error_is_fatal(kind), "{kind:?}");
+        }
+    }
 
     fn out(name: &str) -> DeviceInfo {
         DeviceInfo { name: name.into(), input: false, output: true }

@@ -11,7 +11,7 @@ use ringbuf::{HeapCons, HeapProd, HeapRb};
 
 use crate::EngineError;
 use crate::audio_types::Audio;
-use crate::devices::{StreamGuard, find_device, hold_stream};
+use crate::devices::{StreamGuard, find_device, hold_stream, stream_error_is_fatal};
 use crate::resample::resample;
 
 pub trait Sink: Send {
@@ -121,7 +121,9 @@ where
         },
         move |e| {
             eprintln!("saída de áudio: {e}");
-            failed.store(true, Ordering::Relaxed);
+            if stream_error_is_fatal(e.kind()) {
+                failed.store(true, Ordering::Relaxed);
+            }
         },
         None,
     )

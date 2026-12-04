@@ -9,7 +9,7 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 use crate::EngineError;
 use crate::asr::ASR_RATE;
 use crate::audio_types::Audio;
-use crate::devices::{StreamGuard, find_device, hold_stream};
+use crate::devices::{StreamGuard, find_device, hold_stream, stream_error_is_fatal};
 use crate::resample::resample;
 
 /// Who a take belongs to. Takes never mix: the talk key's audio goes to the game, a voice
@@ -204,7 +204,11 @@ where
             scratch.extend(data.iter().map(|&s| s.to_sample::<f32>()));
             lock(&buf).push(&scratch, channels);
         },
-        move |e| lock(&on_error).fail(e.to_string()),
+        move |e| {
+            if stream_error_is_fatal(e.kind()) {
+                lock(&on_error).fail(e.to_string());
+            }
+        },
         None,
     )
 }
