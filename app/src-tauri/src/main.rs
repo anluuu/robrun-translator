@@ -1,6 +1,7 @@
 // No console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio_swap;
 mod engine_host;
 
 fn main() {
@@ -25,6 +26,11 @@ fn main() {
             engine_host::hide_main,
             engine_host::preview_sound,
             engine_host::stop_sound,
+            engine_host::get_settings,
+            engine_host::list_audio_devices,
+            engine_host::set_settings,
+            engine_host::get_glossary,
+            engine_host::set_glossary,
         ])
         .on_window_event(engine_host::on_window_event)
         .run(tauri::generate_context!())
