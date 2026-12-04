@@ -78,30 +78,66 @@ impl TalkController {
     }
 }
 
-/// Polls the key every 5 ms on its own thread and reports talk events.
+/// A single-press key (switch profile, later soundboard): fires once when pressed while allowed.
+#[derive(Debug, Default)]
+pub struct TapDetector {
+    /// Down since the last poll; a press counts only on its first poll.
+    held: bool,
+}
+
+impl TapDetector {
+    pub fn update(&mut self, down: bool, allowed: bool) -> bool {
+        if !down {
+            self.held = false;
+            return false;
+        }
+        if self.held {
+            return false;
+        }
+        self.held = true;
+        allowed
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyEvent {
+    Talk(TalkEvent),
+    Tap(Key),
+}
+
+/// Polls the keys every 5 ms on its own thread and reports talk and tap events.
 pub struct KeyPoller {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl KeyPoller {
-    /// `allowed` is only called while the key is down.
+    /// `allowed` is only called while some watched key is down, at most once per poll.
     pub fn spawn(
-        key: Key,
+        talk: Key,
+        taps: Vec<Key>,
         mut allowed: impl FnMut() -> bool + Send + 'static,
-        mut on_event: impl FnMut(TalkEvent) + Send + 'static,
+        mut on_event: impl FnMut(KeyEvent) + Send + 'static,
     ) -> KeyPoller {
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         let thread = std::thread::Builder::new()
-            .name("talk-key".into())
+            .name("keys".into())
             .spawn(move || {
                 let mut controller = TalkController::new();
+                let mut detectors: Vec<(Key, TapDetector)> =
+                    taps.into_iter().map(|k| (k, TapDetector::default())).collect();
                 while !stop2.load(Ordering::Relaxed) {
-                    let down = is_key_down(key);
-                    let ok = down && allowed();
-                    if let Some(event) = controller.update(down, ok, Instant::now()) {
-                        on_event(event);
+                    let talk_down = is_key_down(talk);
+                    let tap_down: Vec<bool> = detectors.iter().map(|(k, _)| is_key_down(*k)).collect();
+                    let ok = (talk_down || tap_down.contains(&true)) && allowed();
+                    if let Some(event) = controller.update(talk_down, ok, Instant::now()) {
+                        on_event(KeyEvent::Talk(event));
+                    }
+                    for ((key, detector), down) in detectors.iter_mut().zip(tap_down) {
+                        if detector.update(down, ok) {
+                            on_event(KeyEvent::Tap(*key));
+                        }
                     }
                     std::thread::sleep(POLL_INTERVAL);
                 }
@@ -157,6 +193,25 @@ mod tests {
         assert_eq!(c.update(true, true, t), None);
         assert_eq!(c.update(false, true, t), None);
         assert_eq!(c.update(true, true, t), Some(TalkEvent::Pressed));
+    }
+
+    #[test]
+    fn tap_fires_once_per_press() {
+        let mut t = TapDetector::default();
+        assert!(t.update(true, true));
+        assert!(!t.update(true, true));
+        assert!(!t.update(true, true));
+        assert!(!t.update(false, true));
+        assert!(t.update(true, true));
+    }
+
+    #[test]
+    fn tap_outside_game_is_ignored_until_key_up() {
+        let mut t = TapDetector::default();
+        assert!(!t.update(true, false));
+        assert!(!t.update(true, true)); // game focused mid-hold: still ignored
+        assert!(!t.update(false, true));
+        assert!(t.update(true, true));
     }
 
     #[test]
