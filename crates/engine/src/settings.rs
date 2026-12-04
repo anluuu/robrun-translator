@@ -23,8 +23,8 @@ pub struct Settings {
     pub min_speech_s: f32,
     pub max_speech_s: f32,
     pub no_speech_threshold: f32,
-    pub voice: String,
-    pub speed: f32,
+    /// Moves to the next voice profile (game focused only).
+    pub profile_key: String,
 }
 
 impl Default for Settings {
@@ -41,8 +41,7 @@ impl Default for Settings {
             min_speech_s: 0.4,
             max_speech_s: 20.0,
             no_speech_threshold: 0.6,
-            voice: "am_michael".into(),
-            speed: 1.0,
+            profile_key: "F6".into(),
         }
     }
 }
@@ -71,14 +70,19 @@ impl Settings {
         if self.cable.trim().is_empty() {
             return bad("cable não pode ficar vazio: é por onde a voz chega ao jogo".into());
         }
-        if !(0.5..=2.0).contains(&self.speed) {
-            return bad(format!("speed deve ficar entre 0,5 e 2 (veio {})", self.speed));
-        }
-        if crate::keys::Key::parse(&self.talk_key).is_none() {
-            return bad(format!(
-                "talk_key \"{}\" não é uma tecla válida (use uma letra, F1–F12 ou Num0–Num9)",
-                self.talk_key
-            ));
+        let mut keys = Vec::new();
+        for (name, value) in [("talk_key", &self.talk_key), ("profile_key", &self.profile_key)] {
+            match crate::keys::Key::parse(value) {
+                Some(key) if keys.contains(&key) => {
+                    return bad(format!("{name} \"{value}\" é a mesma tecla de falar; escolha outra"));
+                }
+                Some(key) => keys.push(key),
+                None => {
+                    return bad(format!(
+                        "{name} \"{value}\" não é uma tecla válida (use uma letra, F1–F12 ou Num0–Num9)"
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -129,6 +133,18 @@ mod tests {
     fn invalid_talk_key_is_error() {
         let d = tempfile::tempdir().unwrap();
         assert!(matches!(Settings::load(&write(&d, "talk_key = \"ctrl+t\"\n")), Err(EngineError::Settings(_))));
+    }
+
+    #[test]
+    fn profile_key_defaults_to_f6() {
+        assert_eq!(Settings::default().profile_key, "F6");
+    }
+
+    #[test]
+    fn profile_key_equal_to_talk_key_is_error() {
+        let d = tempfile::tempdir().unwrap();
+        let e = Settings::load(&write(&d, "talk_key = \"F6\"\n")).unwrap_err();
+        assert!(e.to_string().contains("profile_key"), "{e}");
     }
 
     #[test]

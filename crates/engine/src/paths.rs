@@ -47,4 +47,7 @@ impl DataDir {
     pub fn glossary_file(&self) -> PathBuf {
         self.root.join("glossary.toml")
     }
+    pub fn profiles_file(&self) -> PathBuf {
+        self.root.join("profiles.toml")
+    }
 }
