@@ -12,7 +12,7 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
 use crate::EngineError;
-use crate::keys::Key;
+use crate::keys::{Key, SOUND_KEYS};
 use crate::paths::DataDir;
 
 pub const MAX_SOUNDS: usize = 9;
@@ -52,10 +52,6 @@ pub struct Sound {
 
 fn file_label(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
-}
-
-fn sound_key(n: usize) -> String {
-    format!("Num{n}")
 }
 
 impl SoundBoard {
@@ -107,9 +103,10 @@ impl SoundBoard {
             return Err(EngineError::Audio(format!("já tem {MAX_SOUNDS} sons; remova um antes de adicionar outro")));
         }
         let used: Vec<Key> = self.sounds.iter().filter_map(|s| Key::parse(&s.key)).collect();
-        let key = (1..=MAX_SOUNDS)
-            .map(sound_key)
+        let key = SOUND_KEYS
+            .iter()
             .find(|k| Key::parse(k).is_some_and(|key| !used.contains(&key) && !reserved.contains(&key)))
+            .map(|k| k.to_string())
             .ok_or_else(|| EngineError::Audio("não sobrou tecla livre de Num1 a Num9".into()))?;
         let (sound, warning) = decode_sound(source)?;
 

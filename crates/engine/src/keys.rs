@@ -29,6 +29,34 @@ impl Key {
     }
 }
 
+/// The soundboard's keys, in the order sounds get them.
+pub const SOUND_KEYS: [&str; 9] = ["Num1", "Num2", "Num3", "Num4", "Num5", "Num6", "Num7", "Num8", "Num9"];
+
+/// What a tapped key does (besides the talk key).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Profile,
+    StopSound,
+    /// Index into the soundboard.
+    Sound(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ActionKeys {
+    pub profile: Key,
+    pub stop_sound: Key,
+}
+
+pub fn action_for(key: Key, keys: &ActionKeys, board: &crate::sounds::SoundBoard) -> Option<Action> {
+    if key == keys.profile {
+        Some(Action::Profile)
+    } else if key == keys.stop_sound {
+        Some(Action::StopSound)
+    } else {
+        board.key_for(key).map(Action::Sound)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TalkEvent {
     Pressed,
@@ -223,6 +251,43 @@ mod tests {
         assert_eq!(Key::parse("Num0"), Some(Key(0x60)));
         assert_eq!(Key::parse("num9"), Some(Key(0x69)));
         assert_eq!(Key::parse("ctrl+t"), None);
+    }
+
+    fn board(keys: &[&str]) -> crate::sounds::SoundBoard {
+        let sounds = keys
+            .iter()
+            .map(|k| crate::sounds::SoundEntry { name: k.to_string(), emoji: "🔊".into(), file: format!("{k}.wav"), key: k.to_string() })
+            .collect();
+        crate::sounds::SoundBoard { sounds }
+    }
+
+    fn action_keys() -> ActionKeys {
+        ActionKeys { profile: Key::parse("F6").unwrap(), stop_sound: Key::parse("Num0").unwrap() }
+    }
+
+    #[test]
+    fn action_for_maps_profile_stop_and_sounds() {
+        let b = board(&["Num1", "Num3"]);
+        let k = |n: &str| Key::parse(n).unwrap();
+        assert_eq!(action_for(k("F6"), &action_keys(), &b), Some(Action::Profile));
+        assert_eq!(action_for(k("Num0"), &action_keys(), &b), Some(Action::StopSound));
+        assert_eq!(action_for(k("Num1"), &action_keys(), &b), Some(Action::Sound(0)));
+        assert_eq!(action_for(k("Num3"), &action_keys(), &b), Some(Action::Sound(1)));
+    }
+
+    #[test]
+    fn sound_key_without_a_sound_does_nothing() {
+        let b = board(&["Num1"]);
+        assert_eq!(action_for(Key::parse("Num2").unwrap(), &action_keys(), &b), None);
+        assert_eq!(action_for(Key::parse("A").unwrap(), &action_keys(), &b), None);
+    }
+
+    #[test]
+    fn sound_key_names_are_num1_to_num9() {
+        let names: Vec<Key> = SOUND_KEYS.iter().map(|n| Key::parse(n).unwrap()).collect();
+        assert_eq!(names.len(), 9);
+        assert_eq!(names[0], Key(0x61));
+        assert_eq!(names[8], Key(0x69));
         assert_eq!(Key::parse("F13"), None);
         assert_eq!(Key::parse(""), None);
     }

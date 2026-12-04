@@ -25,6 +25,10 @@ pub struct Settings {
     pub no_speech_threshold: f32,
     /// Moves to the next voice profile (game focused only).
     pub profile_key: String,
+    /// Stops the soundboard sound (game focused only).
+    pub stop_sound_key: String,
+    /// Hear your own live voice (translation off) on the headset.
+    pub monitor_live_voice: bool,
 }
 
 impl Default for Settings {
@@ -42,6 +46,8 @@ impl Default for Settings {
             max_speech_s: 20.0,
             no_speech_threshold: 0.6,
             profile_key: "F6".into(),
+            stop_sound_key: "Num0".into(),
+            monitor_live_voice: false,
         }
     }
 }
@@ -71,10 +77,10 @@ impl Settings {
             return bad("cable não pode ficar vazio: é por onde a voz chega ao jogo".into());
         }
         let mut keys = Vec::new();
-        for (name, value) in [("talk_key", &self.talk_key), ("profile_key", &self.profile_key)] {
+        for (name, value) in self.named_keys() {
             match crate::keys::Key::parse(value) {
                 Some(key) if keys.contains(&key) => {
-                    return bad(format!("{name} \"{value}\" é a mesma tecla de falar; escolha outra"));
+                    return bad(format!("{name} \"{value}\" repete outra tecla (talk_key, profile_key, stop_sound_key); escolha outra"));
                 }
                 Some(key) => keys.push(key),
                 None => {
@@ -85,6 +91,15 @@ impl Settings {
             }
         }
         Ok(())
+    }
+
+    fn named_keys(&self) -> [(&'static str, &String); 3] {
+        [("talk_key", &self.talk_key), ("profile_key", &self.profile_key), ("stop_sound_key", &self.stop_sound_key)]
+    }
+
+    /// Keys a soundboard sound must not take.
+    pub fn reserved_keys(&self) -> Vec<crate::keys::Key> {
+        self.named_keys().iter().filter_map(|(_, v)| crate::keys::Key::parse(v)).collect()
     }
 }
 
@@ -145,6 +160,39 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let e = Settings::load(&write(&d, "talk_key = \"F6\"\n")).unwrap_err();
         assert!(e.to_string().contains("profile_key"), "{e}");
+    }
+
+    #[test]
+    fn stop_sound_key_defaults_to_num0_and_monitor_is_off() {
+        let s = Settings::default();
+        assert_eq!(s.stop_sound_key, "Num0");
+        assert!(!s.monitor_live_voice);
+    }
+
+    #[test]
+    fn duplicate_action_keys_are_errors() {
+        let d = tempfile::tempdir().unwrap();
+        let e = Settings::load(&write(&d, "stop_sound_key = \"F6\"\n")).unwrap_err();
+        assert!(e.to_string().contains("stop_sound_key"), "{e}");
+        let e = Settings::load(&write(&d, "stop_sound_key = \"Ctrl\"\n")).unwrap_err();
+        assert!(e.to_string().contains("stop_sound_key"), "{e}");
+    }
+
+    #[test]
+    fn sound_keys_skip_the_action_keys() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Settings::load(&write(&d, "profile_key = \"Num1\"\n")).unwrap();
+        let src = d.path().join("a.wav");
+        let spec = hound::WavSpec { channels: 1, sample_rate: 8_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(&src, spec).unwrap();
+        for i in 0..4_000 {
+            w.write_sample(((i as f32 * 0.3).sin() * 8_000.0) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+        let dir = crate::DataDir { root: d.path().to_path_buf() };
+        let mut board = crate::sounds::SoundBoard::default();
+        board.add(&dir, &src, &s.reserved_keys()).unwrap();
+        assert_eq!(board.sounds[0].key, "Num2");
     }
 
     #[test]
