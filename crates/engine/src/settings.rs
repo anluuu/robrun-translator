@@ -25,6 +25,8 @@ pub struct Settings {
     pub no_speech_threshold: f32,
     /// Moves to the next voice profile (game focused only).
     pub profile_key: String,
+    /// Brings the main window over the game (game focused only).
+    pub summon_key: String,
     /// Hear your own live voice (translation off) on the headset.
     pub monitor_live_voice: bool,
 }
@@ -44,6 +46,7 @@ impl Default for Settings {
             max_speech_s: 20.0,
             no_speech_threshold: 0.6,
             profile_key: "F6".into(),
+            summon_key: "F7".into(),
             monitor_live_voice: false,
         }
     }
@@ -77,7 +80,7 @@ impl Settings {
         for (name, value) in self.named_keys() {
             match crate::keys::Key::parse(value) {
                 Some(key) if keys.contains(&key) => {
-                    return bad(format!("{name} \"{value}\" repete outra tecla (talk_key, profile_key); escolha outra"));
+                    return bad(format!("{name} \"{value}\" repete outra tecla (talk_key, profile_key, summon_key); escolha outra"));
                 }
                 Some(key) => keys.push(key),
                 None => {
@@ -90,13 +93,13 @@ impl Settings {
         Ok(())
     }
 
-    fn named_keys(&self) -> [(&'static str, &String); 2] {
-        [("talk_key", &self.talk_key), ("profile_key", &self.profile_key)]
+    fn named_keys(&self) -> [(&'static str, &String); 3] {
+        [("talk_key", &self.talk_key), ("profile_key", &self.profile_key), ("summon_key", &self.summon_key)]
     }
 
     /// Keys the soundboard must not take, with what they do (for messages).
     pub fn reserved_keys(&self) -> Vec<(crate::keys::Key, &'static str)> {
-        let what = ["falar", "trocar de perfil"];
+        let what = ["falar", "trocar de perfil", "chamar a janela"];
         self.named_keys().iter().zip(what).filter_map(|((_, v), w)| Some((crate::keys::Key::parse(v)?, w))).collect()
     }
 }
@@ -161,6 +164,16 @@ mod tests {
     }
 
     #[test]
+    fn summon_key_defaults_to_f7_and_is_reserved() {
+        let s = Settings::default();
+        assert_eq!(s.summon_key, "F7");
+        assert!(s.reserved_keys().contains(&(crate::keys::Key::parse("F7").unwrap(), "chamar a janela")));
+        let d = tempfile::tempdir().unwrap();
+        let e = Settings::load(&write(&d, "summon_key = \"T\"\n")).unwrap_err();
+        assert!(e.to_string().contains("summon_key"), "{e}");
+    }
+
+    #[test]
     fn monitor_is_off_by_default() {
         assert!(!Settings::default().monitor_live_voice);
     }
@@ -177,7 +190,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = Settings::load(&write(&d, "profile_key = \"1\"\n")).unwrap();
         let k = |n: &str| crate::keys::Key::parse(n).unwrap();
-        assert_eq!(s.reserved_keys(), vec![(k("T"), "falar"), (k("1"), "trocar de perfil")]);
+        assert_eq!(s.reserved_keys(), vec![(k("T"), "falar"), (k("1"), "trocar de perfil"), (k("F7"), "chamar a janela")]);
     }
 
     #[test]

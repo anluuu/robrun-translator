@@ -14,7 +14,7 @@
         "title": "Tradutor Rob Run",
         "width": 380,
         "height": 300,
-        "alwaysOnTop": true,
+        "alwaysOnTop": false,
         "resizable": false
       }
     ],

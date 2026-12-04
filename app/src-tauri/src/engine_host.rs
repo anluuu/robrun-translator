@@ -21,7 +21,7 @@ use rrt_engine::tts::{Tts, VoiceSpec};
 use rrt_engine::voices::list_english_voices;
 use rrt_engine::{DataDir, EngineError, Glossary, ProfileBook, Settings};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Extra recording after T is released, so the last word is not cut.
 const RELEASE_TAIL: Duration = Duration::from_millis(200);
@@ -47,14 +47,51 @@ struct EngineParts {
     /// Keys the soundboard must not take (talk, profile), with what they do.
     reserved: Vec<(Key, &'static str)>,
     profile_key: Key,
+    summon_key: Key,
     /// What the key thread watches besides T; follows the soundboard.
     taps: TapKeys,
     _keys: KeyPoller,
 }
 
-/// The single-press keys: profile, stop, and every sound that has a key.
-fn watched_taps(profile: Key, board: &SoundBoard) -> Vec<Key> {
-    std::iter::once(profile).chain(board.tap_keys()).collect()
+/// The single-press keys: profile, summon, stop, and every sound that has a key.
+fn watched_taps(profile: Key, summon: Key, board: &SoundBoard) -> Vec<Key> {
+    [profile, summon].into_iter().chain(board.tap_keys()).collect()
+}
+
+/// The summon key in the game: the main window comes over the game, in front, with focus.
+fn summon_main(app: &AppHandle, state: &AppState) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    state.summoned.store(true, Ordering::SeqCst);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_focus();
+}
+
+/// A summoned window that loses the focus (a click back in the game) stops being on top, so
+/// it never covers the game.
+pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if window.label() == "main"
+        && matches!(event, tauri::WindowEvent::Focused(false))
+        && window.state::<Arc<AppState>>().summoned.swap(false, Ordering::SeqCst)
+    {
+        let _ = window.set_always_on_top(false);
+    }
+}
+
+/// Esc or the summon key in a summoned window: minimized, so Windows gives the focus back to
+/// the window before it (normally the game). Nothing is called on the game's window. Does
+/// nothing (false) when the window was opened normally, so Esc never hides it by surprise.
+#[tauri::command]
+pub fn hide_main(app: AppHandle, state: State<'_, Arc<AppState>>) -> bool {
+    if !state.summoned.swap(false, Ordering::SeqCst) {
+        return false;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_always_on_top(false);
+        let _ = window.minimize();
+    }
+    true
 }
 
 /// A soundboard refusal reads as a sentence of its own in the window.
@@ -85,6 +122,8 @@ pub struct AppState {
     talk_held: AtomicBool,
     /// The current hold of T is live voice (decided at the press).
     live_hold: AtomicBool,
+    /// The main window was brought over the game by the summon key (Esc sends it back).
+    summoned: AtomicBool,
     sounds: Mutex<Sounds>,
 }
 
@@ -105,6 +144,7 @@ impl AppState {
             translation_on: AtomicBool::new(true),
             talk_held: AtomicBool::new(false),
             live_hold: AtomicBool::new(false),
+            summoned: AtomicBool::new(false),
             sounds: Mutex::new(Sounds::default()),
         })
     }
@@ -191,7 +231,7 @@ impl AppState {
             let _ = app.emit("engine://notification", Notification::Warning { message });
         }
         if let Some(engine) = self.engine.get() {
-            engine.taps.set(watched_taps(engine.profile_key, &sounds.board));
+            engine.taps.set(watched_taps(engine.profile_key, engine.summon_key, &sounds.board));
         }
         let board = sounds.board.clone();
         let _ = app.emit("engine://sounds", &board);
@@ -456,9 +496,10 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     let parse = |value: &str| Key::parse(value).ok_or_else(|| EngineError::Settings(format!("tecla inválida: {value}")));
     let talk_key = parse(&settings.talk_key)?;
     let profile_key = parse(&settings.profile_key)?;
+    let summon_key = parse(&settings.summon_key)?;
     let reserved = settings.reserved_keys();
     let sound_warnings = state.load_sounds(&player, &reserved);
-    let taps = TapKeys::new(watched_taps(profile_key, &state.sounds().board));
+    let taps = TapKeys::new(watched_taps(profile_key, summon_key, &state.sounds().board));
     let only_when_focused = settings.only_when_game_focused;
     let mut focus = FocusWatcher::new(&settings.game_process);
 
@@ -472,6 +513,10 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
             .name("key-taps".into())
             .spawn(move || {
                 for key in tap_rx {
+                    if key == summon_key {
+                        summon_main(&app, &state);
+                        continue;
+                    }
                     let action = action_for(key, profile_key, &state.sounds().board);
                     match action {
                         Some(Action::Profile) => {
@@ -538,5 +583,5 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     for message in headset_problem.into_iter().chain(monitor_problem).chain(sound_warnings) {
         notify(Notification::Warning { message });
     }
-    Ok(EngineParts { pipeline, recorder, player, notify, reserved, profile_key, taps, _keys: keys })
+    Ok(EngineParts { pipeline, recorder, player, notify, reserved, profile_key, summon_key, taps, _keys: keys })
 }

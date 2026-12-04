@@ -319,7 +319,11 @@ function wireCapture() {
   document.addEventListener(
     "keydown",
     (e) => {
-      if (!capturing) return;
+      if (!capturing) {
+        // Brought over the game by the summon key: Esc sends it back (no-op otherwise).
+        if (e.code === "Escape") invoke("hide_main").catch(() => {});
+        return;
+      }
       e.preventDefault(); // F5 must not reload the window, etc.
       e.stopPropagation();
       if (e.repeat) return;
