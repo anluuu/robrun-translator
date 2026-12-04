@@ -12,7 +12,7 @@ use rrt_engine::focus::{FocusRule, FocusWatcher};
 use rrt_engine::keys::{Action, Key, KeyEvent, KeyPoller, SharedKey, TalkEvent, TapKeys, action_for};
 use rrt_engine::live::{LiveChain, LiveSink};
 use rrt_engine::output::{MixPlayer, MixerOutput, OutputSide, Route, SoundState};
-use rrt_engine::pipeline::{Input, Notification, Pipeline, PipelineConfig};
+use rrt_engine::pipeline::{Input, Notification, Pipeline, PipelineConfig, SharedHint};
 use rrt_engine::profiles::{Profile, ProfileStore};
 use rrt_engine::recorder::{Recorder, TakeOwner};
 use rrt_engine::runtime::prepare_runtime;
@@ -50,6 +50,8 @@ struct EngineParts {
     profile_key: SharedKey,
     summon_key: SharedKey,
     focus_rule: Arc<FocusRule>,
+    /// The glossary hint Whisper reads per phrase; the glossary editor replaces it.
+    hint: SharedHint,
     /// What the key thread watches besides T; follows the soundboard.
     taps: TapKeys,
     _keys: KeyPoller,
@@ -473,8 +475,9 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
         warn,
         on_sound,
     ));
+    let hint: SharedHint = Arc::new(Mutex::new(glossary.hint()));
     let pipeline = Arc::new(Pipeline::new(
-        Box::new((asr, glossary.hint())),
+        Box::new((asr, hint.clone())),
         Box::new(tts),
         player.clone(),
         PipelineConfig { min_speech_s: settings.min_speech_s, no_speech_threshold: settings.no_speech_threshold },
@@ -587,5 +590,5 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     for message in headset_problem.into_iter().chain(monitor_problem).chain(sound_warnings) {
         notify(Notification::Warning { message });
     }
-    Ok(EngineParts { pipeline, recorder, player, notify, reserved, talk_key, profile_key, summon_key, focus_rule, taps, _keys: keys })
+    Ok(EngineParts { pipeline, recorder, player, notify, reserved, talk_key, profile_key, summon_key, focus_rule, hint, taps, _keys: keys })
 }

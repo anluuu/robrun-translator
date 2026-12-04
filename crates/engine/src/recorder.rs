@@ -25,6 +25,8 @@ pub enum TakeOwner {
 pub struct RecordBuffer {
     rate: u32,
     max_samples: usize,
+    /// The limit the next take will use (`set_max_s` never cuts a running take).
+    next_max_samples: usize,
     samples: Vec<f32>,
     /// Some while recording.
     owner: Option<TakeOwner>,
@@ -43,6 +45,7 @@ impl RecordBuffer {
         RecordBuffer {
             rate,
             max_samples,
+            next_max_samples: max_samples,
             samples: Vec::new(),
             owner: None,
             pending_stop: None,
@@ -69,9 +72,15 @@ impl RecordBuffer {
             (None, _) => {}
         }
         self.samples.clear();
+        self.max_samples = self.next_max_samples;
         self.owner = Some(owner);
         self.pending_stop = None;
         true
+    }
+
+    /// The longest take from the next one on; a take already running keeps its limit.
+    pub fn set_max_s(&mut self, max_s: f32) {
+        self.next_max_samples = (self.rate as f32 * max_s.max(0.0)) as usize;
     }
 
     /// Released: keep recording until `finish_stop` is called with the returned ticket.
@@ -194,6 +203,11 @@ impl Recorder {
         }
     }
 
+    /// See `RecordBuffer::set_max_s`.
+    pub fn set_max_s(&self, max_s: f32) {
+        lock(&self.buf).set_max_s(max_s);
+    }
+
     /// False if another owner is recording (see `RecordBuffer::start_for`).
     pub fn start(&self, owner: TakeOwner) -> bool {
         lock(&self.buf).start_for(owner)
@@ -271,6 +285,18 @@ mod tests {
         assert_eq!(a.rate, 48_000);
         assert_eq!(a.samples.len(), 48_000);
         assert!((a.samples[0] - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn max_s_change_keeps_the_running_take() {
+        let mut b = RecordBuffer::new(1_000, 1.0);
+        b.start_for(TakeOwner::TalkKey);
+        b.set_max_s(0.5);
+        b.push(&[0.1; 2_000], 1);
+        assert_eq!(b.take().samples.len(), 1_000, "the take that was running keeps 1 s");
+        b.start_for(TakeOwner::TalkKey);
+        b.push(&[0.1; 2_000], 1);
+        assert_eq!(b.take().samples.len(), 500, "the next take uses 0.5 s");
     }
 
     #[test]

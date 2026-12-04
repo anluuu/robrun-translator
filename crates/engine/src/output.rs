@@ -455,6 +455,16 @@ impl MixPlayer {
             }
         });
     }
+
+    /// New volumes for the CABLE and the headset, from the next rendered buffer.
+    pub fn set_volumes(&self, cable: f32, headset: f32) {
+        self.inner.with_state(|state, _| {
+            for side in state.sides.iter().filter(|s| !s.dead) {
+                let volume = if side.headset { headset } else { cable };
+                side.out.with_core(&mut |core| core.set_volume(volume));
+            }
+        });
+    }
 }
 
 impl Player for MixPlayer {
@@ -675,6 +685,17 @@ mod tests {
         let warnings = warnings.lock().unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].starts_with("Fone falhou") && warnings[0].contains("CABLE"), "{warnings:?}");
+    }
+
+    #[test]
+    fn set_volumes_scales_the_next_render() {
+        let warnings = Log::default();
+        let (cable, headset) = (FakeSide::new(24_000), FakeSide::new(24_000));
+        let p = player(&cable, Some(&headset), &warnings);
+        p.set_volumes(0.5, 0.25);
+        p.enqueue(Audio { samples: vec![0.8; 4], rate: 24_000 }, Route::Game, None, None);
+        assert!((cable.render(4)[0] - 0.4).abs() < 1e-6);
+        assert!((headset.render(4)[0] - 0.2).abs() < 1e-6);
     }
 
     #[test]

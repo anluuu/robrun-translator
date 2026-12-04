@@ -28,10 +28,19 @@ pub trait Translator: Send {
     fn translate(&mut self, audio: &Audio) -> Result<AsrResult, EngineError>;
 }
 
+/// The glossary hint, changed by the settings screen while running.
+pub type SharedHint = Arc<Mutex<Option<String>>>;
+
+/// The hint as it is now (read once per phrase).
+pub fn hint_text(hint: &SharedHint) -> Option<String> {
+    hint.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
 /// Whisper plus the glossary hint.
-impl Translator for (Asr, Option<String>) {
+impl Translator for (Asr, SharedHint) {
     fn translate(&mut self, audio: &Audio) -> Result<AsrResult, EngineError> {
-        self.0.translate(audio, self.1.as_deref())
+        let hint = hint_text(&self.1);
+        self.0.translate(audio, hint.as_deref())
     }
 }
 
@@ -102,6 +111,7 @@ struct Job {
 
 pub struct Pipeline {
     tx: mpsc::Sender<Job>,
+    cfg: Arc<Mutex<PipelineConfig>>,
     pending: Arc<Pending>,
     worker: JoinHandle<()>,
 }
@@ -116,7 +126,8 @@ impl Pipeline {
     ) -> Pipeline {
         let pending = Arc::new(Pending { count: Mutex::new(0), idle: Condvar::new(), notify: notify.clone() });
         let (tx, rx) = mpsc::channel::<Job>();
-        let mut worker = Worker { translator, synth, player, cfg, notify, pending: pending.clone() };
+        let cfg = Arc::new(Mutex::new(cfg));
+        let mut worker = Worker { translator, synth, player, cfg: cfg.clone(), notify, pending: pending.clone() };
         let worker = std::thread::Builder::new()
             .name("pipeline".into())
             .spawn(move || {
@@ -125,7 +136,12 @@ impl Pipeline {
                 }
             })
             .expect("spawn pipeline thread");
-        Pipeline { tx, pending, worker }
+        Pipeline { tx, cfg, pending, worker }
+    }
+
+    /// New speech limits; a phrase already being processed keeps the old ones.
+    pub fn set_config(&self, cfg: PipelineConfig) {
+        *self.cfg.lock().unwrap_or_else(|p| p.into_inner()) = cfg;
     }
 
     pub fn submit(&self, input: Input, released_at: Instant, profile: Profile, route: Route) {
@@ -154,7 +170,7 @@ struct Worker {
     translator: Box<dyn Translator>,
     synth: Box<dyn Synthesizer>,
     player: Arc<dyn Player>,
-    cfg: PipelineConfig,
+    cfg: Arc<Mutex<PipelineConfig>>,
     notify: Notify,
     pending: Arc<Pending>,
 }
@@ -181,16 +197,17 @@ impl Worker {
 
     /// Ok(true) when the last chunk's `on_done` will finish the phrase.
     fn process(&mut self, job: &Job) -> Result<bool, EngineError> {
+        let cfg = *self.cfg.lock().unwrap_or_else(|p| p.into_inner());
         let text = match &job.input {
             Input::Speech(audio) => {
-                if audio.duration_s() < self.cfg.min_speech_s {
+                if audio.duration_s() < cfg.min_speech_s {
                     (self.notify)(Notification::Ignored { reason: DiscardReason::TooShort, en: None });
                     return Ok(false);
                 }
                 (self.notify)(Notification::Translating);
                 let result = self.translator.translate(audio)?;
                 if let Some(reason) =
-                    discard_reason(&result.text, result.no_speech_prob, self.cfg.no_speech_threshold)
+                    discard_reason(&result.text, result.no_speech_prob, cfg.no_speech_threshold)
                 {
                     let en = Some(result.text).filter(|t| !t.trim().is_empty());
                     (self.notify)(Notification::Ignored { reason, en });
@@ -358,6 +375,26 @@ mod tests {
 
     fn speech(secs: f32) -> Audio {
         Audio { samples: vec![0.1; (16_000.0 * secs) as usize], rate: 16_000 }
+    }
+
+    #[test]
+    fn config_change_applies_to_the_next_phrase() {
+        let r = rig(&["Enemy on the left"], false);
+        r.say(speech(0.3));
+        r.pipeline.wait_idle();
+        assert!(r.texts().is_empty(), "0.3 s is under the 0.4 s minimum");
+        r.pipeline.set_config(PipelineConfig { min_speech_s: 0.2, no_speech_threshold: 0.6 });
+        r.say(speech(0.3));
+        r.pipeline.wait_idle();
+        assert_eq!(r.texts(), ["Enemy on the left"]);
+    }
+
+    #[test]
+    fn shared_hint_is_read_per_phrase() {
+        let hint: SharedHint = Arc::new(Mutex::new(Some("Gaming callouts: push".into())));
+        assert_eq!(hint_text(&hint).as_deref(), Some("Gaming callouts: push"));
+        *hint.lock().unwrap() = None;
+        assert_eq!(hint_text(&hint), None);
     }
 
     #[test]
