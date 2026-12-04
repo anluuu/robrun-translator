@@ -12,6 +12,7 @@ pub mod keys;
 pub mod output;
 pub mod paths;
 pub mod pipeline;
+pub mod pitch;
 pub mod profiles;
 pub mod recorder;
 pub mod resample;
