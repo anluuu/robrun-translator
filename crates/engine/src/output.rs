@@ -232,15 +232,8 @@ impl State {
         let name = self.sides[i].out.name().to_string();
         let mut dropped = Vec::new();
         self.sides[i].out.with_core(&mut |core| dropped = core.drop_all());
-        let mut preview = preview_hint;
-        for id in dropped {
-            preview |= self.clips.get(&id).is_some_and(|c| c.route == Route::HeadsetOnly);
-            self.side_finished(id, acts);
-        }
-        if self.sound_reporter == Some(i) {
-            self.sound_reporter = None;
-            acts.push(Act::Sound(SoundState { playing: None, progress: 0.0 }));
-        }
+        let preview = preview_hint
+            || dropped.iter().any(|id| self.clips.get(id).is_some_and(|c| c.route == Route::HeadsetOnly));
         let message = if !self.sides[i].headset {
             format!("CABLE falhou: {name} parou de tocar.")
         } else if preview {
@@ -251,7 +244,16 @@ impl State {
         if !self.sides[i].headset {
             self.warned.insert("cable", Instant::now());
         }
+        // The warning goes out before the phrases finish: whoever waits for a phrase to end
+        // (the window going back to "pronto") already has the reason.
         acts.push(Act::Warn(message));
+        for id in dropped {
+            self.side_finished(id, acts);
+        }
+        if self.sound_reporter == Some(i) {
+            self.sound_reporter = None;
+            acts.push(Act::Sound(SoundState { playing: None, progress: 0.0 }));
+        }
     }
 
     fn started(&mut self, id: ClipId, acts: &mut Vec<Act>) {
