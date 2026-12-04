@@ -12,6 +12,7 @@ pub mod keys;
 pub mod live;
 pub mod mixer;
 pub mod output;
+pub mod overlay;
 pub mod paths;
 pub mod pipeline;
 pub mod pitch;
