@@ -12,16 +12,26 @@ use crate::audio_types::Audio;
 use crate::devices::{StreamGuard, find_device, hold_stream};
 use crate::resample::resample;
 
-/// Mono samples kept between `start` and `take`, up to `max_s` seconds.
+/// Who a take belongs to. Takes never mix: the talk key's audio goes to the game, a voice
+/// test's only to the headset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TakeOwner {
+    TalkKey,
+    VoiceTest,
+}
+
+/// Mono samples kept between `start_for` and the stop, up to `max_s` seconds.
 pub struct RecordBuffer {
     rate: u32,
     max_samples: usize,
     samples: Vec<f32>,
-    recording: bool,
-    /// Set by `request_stop`; a new `start` before the stop lands cancels it.
-    stop_pending: bool,
-    /// Bumped when a pending stop is cancelled, so its ticket no longer matches.
-    generation: u64,
+    /// Some while recording.
+    owner: Option<TakeOwner>,
+    /// Ticket of the stop waiting for the release tail; a new press by the same owner cancels it.
+    pending_stop: Option<u64>,
+    last_ticket: u64,
+    /// Takes cut short because another owner started during their tail, by ticket.
+    handed_off: Vec<(u64, Vec<f32>)>,
     /// The input stream reported an error; the mic is gone until restart.
     failure: Option<String>,
 }
@@ -33,37 +43,59 @@ impl RecordBuffer {
             rate,
             max_samples,
             samples: Vec::new(),
-            recording: false,
-            stop_pending: false,
-            generation: 0,
+            owner: None,
+            pending_stop: None,
+            last_ticket: 0,
+            handed_off: Vec::new(),
             failure: None,
         }
     }
 
-    /// A press during the release tail continues the same take instead of wiping it.
-    pub fn start(&mut self) {
-        if self.stop_pending && self.recording {
-            self.stop_pending = false;
-            self.generation += 1;
-            return;
+    /// Starts a take for `owner`. During the release tail, the same owner continues its take
+    /// and another owner hands it off (it ends now, still going to its own route). While
+    /// another owner is holding, the start is refused (false).
+    pub fn start_for(&mut self, owner: TakeOwner) -> bool {
+        match (self.owner, self.pending_stop) {
+            (Some(current), Some(_)) if current == owner => {
+                self.pending_stop = None;
+                return true;
+            }
+            (Some(_), Some(ticket)) => {
+                let samples = std::mem::take(&mut self.samples);
+                self.handed_off.push((ticket, samples));
+            }
+            (Some(current), None) => return current == owner,
+            (None, _) => {}
         }
         self.samples.clear();
-        self.recording = true;
+        self.owner = Some(owner);
+        self.pending_stop = None;
+        true
     }
 
-    /// Key released: keep recording until `finish_stop` is called with the returned ticket.
-    pub fn request_stop(&mut self) -> u64 {
-        self.stop_pending = true;
-        self.generation
-    }
-
-    /// None if the key was pressed again meanwhile (the take goes on).
-    pub fn finish_stop(&mut self, ticket: u64) -> Option<Result<Audio, EngineError>> {
-        if !self.stop_pending || ticket != self.generation {
+    /// Released: keep recording until `finish_stop` is called with the returned ticket.
+    /// None if `owner` is not the one recording.
+    pub fn request_stop_for(&mut self, owner: TakeOwner) -> Option<u64> {
+        if self.owner != Some(owner) || self.pending_stop.is_some() {
             return None;
         }
-        self.stop_pending = false;
-        let audio = self.take();
+        self.last_ticket += 1;
+        self.pending_stop = Some(self.last_ticket);
+        Some(self.last_ticket)
+    }
+
+    /// None if the same owner pressed again meanwhile (the take goes on).
+    pub fn finish_stop(&mut self, ticket: u64) -> Option<Result<Audio, EngineError>> {
+        let samples = if let Some(i) = self.handed_off.iter().position(|(t, _)| *t == ticket) {
+            self.handed_off.swap_remove(i).1
+        } else if self.pending_stop == Some(ticket) {
+            self.pending_stop = None;
+            self.owner = None;
+            std::mem::take(&mut self.samples)
+        } else {
+            return None;
+        };
+        let audio = Audio { samples, rate: self.rate };
         Some(match &self.failure {
             Some(why) => Err(EngineError::Device(format!(
                 "o microfone parou ({why}); confira se está conectado e reinicie o tradutor"
@@ -77,7 +109,7 @@ impl RecordBuffer {
     }
 
     pub fn push(&mut self, interleaved: &[f32], channels: usize) {
-        if !self.recording || channels == 0 {
+        if self.owner.is_none() || channels == 0 {
             return;
         }
         let room = self.max_samples.saturating_sub(self.samples.len());
@@ -86,7 +118,8 @@ impl RecordBuffer {
     }
 
     pub fn take(&mut self) -> Audio {
-        self.recording = false;
+        self.owner = None;
+        self.pending_stop = None;
         Audio { samples: std::mem::take(&mut self.samples), rate: self.rate }
     }
 }
@@ -123,15 +156,24 @@ impl Recorder {
         Ok(Recorder { buf, _stream: stream })
     }
 
-    pub fn start(&self) {
-        lock(&self.buf).start();
+    /// False if another owner is recording (see `RecordBuffer::start_for`).
+    pub fn start(&self, owner: TakeOwner) -> bool {
+        lock(&self.buf).start_for(owner)
     }
 
     /// Keeps recording for `tail` (the end of the last word), then delivers 16 kHz audio,
-    /// or the mic error. Delivers nothing if T is pressed again within the tail.
-    pub fn stop_after(&self, tail: Duration, deliver: impl FnOnce(Result<Audio, EngineError>) + Send + 'static) {
+    /// or the mic error. Delivers nothing if the same owner presses again within the tail.
+    /// False (and nothing delivered) if `owner` is not the one recording.
+    pub fn stop_after(
+        &self,
+        owner: TakeOwner,
+        tail: Duration,
+        deliver: impl FnOnce(Result<Audio, EngineError>) + Send + 'static,
+    ) -> bool {
         let buf = self.buf.clone();
-        let ticket = lock(&buf).request_stop();
+        let Some(ticket) = lock(&buf).request_stop_for(owner) else {
+            return false;
+        };
         std::thread::spawn(move || {
             std::thread::sleep(tail);
             let finished = lock(&buf).finish_stop(ticket);
@@ -139,6 +181,7 @@ impl Recorder {
                 deliver(result.map(|audio| resample(&audio, ASR_RATE)));
             }
         });
+        true
     }
 }
 
@@ -174,7 +217,7 @@ mod tests {
     fn buffer_ignores_audio_before_start_and_caps_length() {
         let mut b = RecordBuffer::new(48_000, 1.0);
         b.push(&[0.5; 960], 2);
-        b.start();
+        b.start_for(TakeOwner::TalkKey);
         b.push(&vec![0.2; 2 * 60_000], 2);
         let a = b.take();
         assert_eq!(a.rate, 48_000);
@@ -185,7 +228,7 @@ mod tests {
     #[test]
     fn downmixes_by_averaging_channels() {
         let mut b = RecordBuffer::new(48_000, 1.0);
-        b.start();
+        b.start_for(TakeOwner::TalkKey);
         b.push(&[1.0, 0.0, 0.5, 0.5], 2);
         assert_eq!(b.take().samples, vec![0.5, 0.5]);
     }
@@ -193,12 +236,12 @@ mod tests {
     #[test]
     fn take_stops_and_start_clears() {
         let mut b = RecordBuffer::new(16_000, 1.0);
-        b.start();
+        b.start_for(TakeOwner::TalkKey);
         b.push(&[0.1; 10], 1);
         assert_eq!(b.take().samples.len(), 10);
         b.push(&[0.1; 10], 1);
         assert!(b.take().samples.is_empty());
-        b.start();
+        b.start_for(TakeOwner::TalkKey);
         b.push(&[0.3; 4], 1);
         assert_eq!(b.take().samples, vec![0.3; 4]);
     }
@@ -210,9 +253,9 @@ mod tests {
     #[test]
     fn tail_after_release_is_kept() {
         let mut b = RecordBuffer::new(16_000, 1.0);
-        b.start();
+        b.start_for(TakeOwner::TalkKey);
         b.push(&[0.1; 4], 1);
-        let t = b.request_stop();
+        let t = b.request_stop_for(TakeOwner::TalkKey).unwrap();
         b.push(&[0.2; 2], 1); // end of the last word
         assert_eq!(finished(&mut b, t).unwrap().unwrap().samples.len(), 6);
     }
@@ -220,24 +263,50 @@ mod tests {
     #[test]
     fn repress_during_tail_continues_the_same_take() {
         let mut b = RecordBuffer::new(16_000, 1.0);
-        b.start();
+        b.start_for(TakeOwner::TalkKey);
         b.push(&[0.1; 4], 1);
-        let first = b.request_stop();
-        b.start(); // T pressed again before the tail ended
+        let first = b.request_stop_for(TakeOwner::TalkKey).unwrap();
+        b.start_for(TakeOwner::TalkKey); // T pressed again before the tail ended
         b.push(&[0.2; 2], 1);
         assert!(finished(&mut b, first).is_none(), "the first stop must not cut the new hold");
         b.push(&[0.3; 3], 1);
-        let second = b.request_stop();
+        let second = b.request_stop_for(TakeOwner::TalkKey).unwrap();
         let audio = finished(&mut b, second).unwrap().unwrap();
         assert_eq!(audio.samples.len(), 9);
+    }
+
+    #[test]
+    fn other_owner_during_tail_hands_off_the_first_take() {
+        let mut b = RecordBuffer::new(16_000, 1.0);
+        assert!(b.start_for(TakeOwner::VoiceTest));
+        b.push(&[0.1; 4], 1);
+        let test = b.request_stop_for(TakeOwner::VoiceTest).unwrap();
+        assert!(b.start_for(TakeOwner::TalkKey)); // T pressed within the test's tail
+        b.push(&[0.2; 2], 1);
+        let test_audio = finished(&mut b, test).unwrap().unwrap();
+        assert_eq!(test_audio.samples, vec![0.1; 4], "the test take must stay the test's");
+        let talk = b.request_stop_for(TakeOwner::TalkKey).unwrap();
+        assert_eq!(finished(&mut b, talk).unwrap().unwrap().samples, vec![0.2; 2]);
+    }
+
+    #[test]
+    fn start_while_another_owner_holds_is_refused() {
+        let mut b = RecordBuffer::new(16_000, 1.0);
+        assert!(b.start_for(TakeOwner::TalkKey));
+        b.push(&[0.3; 3], 1);
+        assert!(!b.start_for(TakeOwner::VoiceTest), "T is held: the test must not take over");
+        assert!(b.request_stop_for(TakeOwner::VoiceTest).is_none());
+        b.push(&[0.3; 1], 1);
+        let talk = b.request_stop_for(TakeOwner::TalkKey).unwrap();
+        assert_eq!(finished(&mut b, talk).unwrap().unwrap().samples.len(), 4);
     }
 
     #[test]
     fn mic_failure_is_an_error_not_empty_audio() {
         let mut b = RecordBuffer::new(16_000, 1.0);
         b.fail("dispositivo removido".into());
-        b.start();
-        let t = b.request_stop();
+        b.start_for(TakeOwner::TalkKey);
+        let t = b.request_stop_for(TakeOwner::TalkKey).unwrap();
         let e = finished(&mut b, t).unwrap().unwrap_err();
         assert!(e.to_string().contains("microfone"), "{e}");
         assert!(e.to_string().contains("dispositivo removido"), "{e}");

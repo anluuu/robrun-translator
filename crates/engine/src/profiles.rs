@@ -1,6 +1,7 @@
 //! Voice profiles (`profiles.toml` in the data dir): voice, speed, pitch and effects, plus which one is active.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
@@ -196,6 +197,47 @@ impl ProfileBook {
     }
 }
 
+/// The profile book shared by the window and the F6 key, saved to disk on every change.
+pub struct ProfileStore {
+    path: PathBuf,
+    book: Mutex<ProfileBook>,
+}
+
+impl ProfileStore {
+    pub fn new(path: PathBuf, book: ProfileBook) -> ProfileStore {
+        ProfileStore { path, book: Mutex::new(book) }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ProfileBook> {
+        self.book.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn snapshot(&self) -> ProfileBook {
+        self.lock().clone()
+    }
+
+    pub fn active_profile(&self) -> Profile {
+        self.lock().active_profile().clone()
+    }
+
+    /// Applies `change` to a copy; a refused change leaves everything as it was. A valid one
+    /// replaces the book, is saved, and `after` gets the new book and any save error. All of it
+    /// happens under the lock, so the file and the notifications follow the order of changes.
+    pub fn change(
+        &self,
+        change: impl FnOnce(&mut ProfileBook) -> Result<(), EngineError>,
+        after: impl FnOnce(&ProfileBook, Option<EngineError>),
+    ) -> Result<ProfileBook, EngineError> {
+        let mut book = self.lock();
+        let mut edited = book.clone();
+        change(&mut edited)?;
+        *book = edited;
+        let save_error = book.save(&self.path).err();
+        after(&book, save_error);
+        Ok(book.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,6 +365,52 @@ mod tests {
         assert!(b.upsert(Some(20), p.clone()).is_err());
         p.speed = 0.1;
         assert!(b.upsert(Some(0), p).is_err());
+    }
+
+    #[test]
+    fn store_saves_and_notifies_in_change_order_across_threads() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("profiles.toml");
+        let store = std::sync::Arc::new(ProfileStore::new(path.clone(), ProfileBook::defaults()));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let workers: Vec<_> = (0..2)
+            .map(|_| {
+                let (store, seen) = (store.clone(), seen.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        store
+                            .change(
+                                |b| {
+                                    b.next();
+                                    Ok(())
+                                },
+                                |b, save_error| {
+                                    assert!(save_error.is_none());
+                                    seen.lock().unwrap().push(b.active);
+                                },
+                            )
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+        let seen = seen.lock().unwrap();
+        let expected: Vec<usize> = (1..=100).map(|i| i % 4).collect();
+        assert_eq!(*seen, expected, "notifications out of order");
+        assert_eq!(ProfileBook::load(&path).unwrap(), store.snapshot(), "file differs from memory");
+    }
+
+    #[test]
+    fn store_refuses_an_invalid_change_and_keeps_the_book() {
+        let d = tempfile::tempdir().unwrap();
+        let store = ProfileStore::new(d.path().join("profiles.toml"), ProfileBook::defaults());
+        let e = store.change(|b| b.select(9), |_, _| panic!("no notification for a refused change"));
+        assert!(e.is_err());
+        assert_eq!(store.snapshot(), ProfileBook::defaults());
+        assert!(!d.path().join("profiles.toml").exists());
     }
 
     #[test]

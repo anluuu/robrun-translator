@@ -285,22 +285,24 @@ function wireDrawer() {
 
   // Hold to talk, like T: press starts recording, release (or leaving the button) sends.
   const test = $("test");
-  let holding = false;
-  test.addEventListener("pointerdown", async () => {
-    holding = true; // set first: a quick release must still stop the recording
+  // Resolves to true once recording started; a quick release waits for it, so the stop
+  // never reaches the engine before the start.
+  let started = null;
+  test.addEventListener("pointerdown", () => {
+    if (started) return;
     test.classList.add("holding");
-    try {
-      await call("test_voice_start");
-    } catch {
-      holding = false;
-      test.classList.remove("holding");
-    }
+    started = call("test_voice_start", { profile: editing.draft }).then(
+      () => true,
+      () => false,
+    );
   });
-  const release = () => {
-    if (!holding) return;
-    holding = false;
+  const release = async () => {
+    const pending = started;
+    if (!pending) return;
+    started = null; // pointerleave + pointerup both fire: stop only once
     test.classList.remove("holding");
-    call("test_voice_stop", { profile: editing.draft }).catch(() => {});
+    const ok = await pending;
+    if (ok) call("test_voice_stop", { profile: editing.draft }).catch(() => {});
   };
   test.addEventListener("pointerup", release);
   test.addEventListener("pointerleave", release);

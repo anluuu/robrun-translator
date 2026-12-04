@@ -1,7 +1,6 @@
 //! Loads the engine in the background, wires the keys to it, and serves the window's commands.
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
+use std::sync::{Arc, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use rrt_engine::asr::Asr;
@@ -10,8 +9,8 @@ use rrt_engine::focus::FocusWatcher;
 use rrt_engine::keys::{Key, KeyEvent, KeyPoller, TalkEvent};
 use rrt_engine::output::{DeviceSink, DualPlayer, Route, Sink};
 use rrt_engine::pipeline::{Input, Notification, Pipeline, PipelineConfig};
-use rrt_engine::profiles::Profile;
-use rrt_engine::recorder::Recorder;
+use rrt_engine::profiles::{Profile, ProfileStore};
+use rrt_engine::recorder::{Recorder, TakeOwner};
 use rrt_engine::runtime::prepare_runtime;
 use rrt_engine::tts::{Tts, VoiceSpec};
 use rrt_engine::voices::list_english_voices;
@@ -44,8 +43,7 @@ struct EngineParts {
 /// Shared by the commands and the engine threads.
 pub struct AppState {
     dir: DataDir,
-    profiles_path: PathBuf,
-    book: Mutex<ProfileBook>,
+    profiles: ProfileStore,
     /// `profiles.toml` was unreadable: shown as fatal once the UI is listening.
     load_error: Option<String>,
     engine: OnceLock<EngineParts>,
@@ -59,15 +57,12 @@ impl AppState {
             Ok(book) => (book, None),
             Err(e) => (ProfileBook::defaults(), Some(e.to_string())),
         };
-        Arc::new(AppState { dir, profiles_path, book: Mutex::new(book), load_error, engine: OnceLock::new() })
-    }
-
-    fn book(&self) -> MutexGuard<'_, ProfileBook> {
-        self.book.lock().unwrap_or_else(|p| p.into_inner())
+        let profiles = ProfileStore::new(profiles_path, book);
+        Arc::new(AppState { dir, profiles, load_error, engine: OnceLock::new() })
     }
 
     fn active_profile(&self) -> Profile {
-        self.book().active_profile().clone()
+        self.profiles.active_profile()
     }
 
     fn engine(&self) -> Result<&EngineParts, String> {
@@ -81,19 +76,15 @@ impl AppState {
         app: &AppHandle,
         change: impl FnOnce(&mut ProfileBook) -> Result<(), EngineError>,
     ) -> Result<ProfileBook, String> {
-        let book = {
-            let mut book = self.book();
-            let mut edited = book.clone();
-            change(&mut edited).map_err(|e| e.to_string())?;
-            *book = edited.clone();
-            edited
-        };
-        if let Err(e) = book.save(&self.profiles_path) {
-            let message = format!("não consegui salvar os perfis: {e}");
-            let _ = app.emit("engine://notification", Notification::Warning { message });
-        }
-        let _ = app.emit("engine://profiles", &book);
-        Ok(book)
+        self.profiles
+            .change(change, |book, save_error| {
+                if let Some(e) = save_error {
+                    let message = format!("não consegui salvar os perfis: {e}");
+                    let _ = app.emit("engine://notification", Notification::Warning { message });
+                }
+                let _ = app.emit("engine://profiles", book);
+            })
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -128,7 +119,7 @@ pub fn ui_ready(app: AppHandle, state: State<'_, Arc<AppState>>) {
 
 #[tauri::command]
 pub fn get_profiles(state: State<'_, Arc<AppState>>) -> ProfileBook {
-    state.book().clone()
+    state.profiles.snapshot()
 }
 
 #[tauri::command]
@@ -165,26 +156,33 @@ pub fn preview_voice(state: State<'_, Arc<AppState>>, profile: Profile) -> Resul
     Ok(())
 }
 
-/// "🎤 Testar com minha voz", button pressed: start recording.
+/// "🎤 Testar com minha voz", button pressed: checks the draft, then starts a test take.
+/// Refused while T is held, so a test never mixes with speech for the game.
 #[tauri::command]
-pub fn test_voice_start(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+pub fn test_voice_start(state: State<'_, Arc<AppState>>, profile: Profile) -> Result<(), String> {
+    profile.validate().map_err(|e| e.to_string())?;
     let engine = state.engine()?;
-    engine.recorder.start();
+    if !engine.recorder.start(TakeOwner::VoiceTest) {
+        return Err("Solte o T antes de testar.".into());
+    }
     (engine.notify)(Notification::Recording);
     Ok(())
 }
 
-/// Button released: translate and play with the draft profile, on the headset only.
+/// Button released: translate and play with the draft profile, on the headset only. The take
+/// always ends here; a draft that became invalid meanwhile throws the audio away.
 #[tauri::command]
 pub fn test_voice_stop(state: State<'_, Arc<AppState>>, profile: Profile) -> Result<(), String> {
-    profile.validate().map_err(|e| e.to_string())?;
     let engine = state.engine()?;
     let (pipeline, notify) = (engine.pipeline.clone(), engine.notify.clone());
-    engine.recorder.stop_after(RELEASE_TAIL, move |result| match result {
+    let invalid = profile.validate().err().map(|e| e.to_string());
+    let discard = invalid.is_some();
+    engine.recorder.stop_after(TakeOwner::VoiceTest, RELEASE_TAIL, move |result| match result {
+        Ok(_) if discard => notify(Notification::Ready),
         Ok(audio) => pipeline.submit(Input::Speech(audio), Instant::now(), profile, Route::HeadsetOnly),
         Err(e) => notify(Notification::Error { message: e.to_string() }),
     });
-    Ok(())
+    invalid.map_or(Ok(()), Err)
 }
 
 fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineError> {
@@ -245,13 +243,14 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
             move || !only_when_focused || focus.game_focused(),
             move |event| match event {
                 KeyEvent::Talk(TalkEvent::Pressed) => {
-                    recorder.start();
-                    notify(Notification::Recording);
+                    if recorder.start(TakeOwner::TalkKey) {
+                        notify(Notification::Recording);
+                    }
                 }
                 KeyEvent::Talk(TalkEvent::Released(at)) => {
                     let (pipeline, notify) = (pipeline.clone(), notify.clone());
                     let profile = state.active_profile();
-                    recorder.stop_after(RELEASE_TAIL, move |result| match result {
+                    recorder.stop_after(TakeOwner::TalkKey, RELEASE_TAIL, move |result| match result {
                         Ok(audio) => pipeline.submit(Input::Speech(audio), at, profile, Route::Game),
                         Err(e) => notify(Notification::Error { message: e.to_string() }),
                     });
