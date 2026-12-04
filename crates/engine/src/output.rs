@@ -129,15 +129,27 @@ where
 
 pub type OnceFn = Box<dyn FnOnce() + Send>;
 
+/// Where a clip goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// The CABLE (teammates hear it) and the headset.
+    Game,
+    /// Only the headset: previews and tests. Never the CABLE.
+    HeadsetOnly,
+}
+
 pub trait Player: Send + Sync {
-    fn enqueue(&self, audio: Audio, on_start: Option<OnceFn>, on_done: Option<OnceFn>);
+    fn enqueue(&self, audio: Audio, route: Route, on_start: Option<OnceFn>, on_done: Option<OnceFn>);
 }
 
 struct Item {
     audio: Audio,
+    route: Route,
     on_start: Option<OnceFn>,
     on_done: Option<OnceFn>,
 }
+
+const NO_HEADSET: &str = "Sem fone configurado: o teste só toca no fone, nada foi para o jogo.";
 
 /// Plays clips one after another (FIFO) on the cable and the headset at the same time.
 pub struct DualPlayer {
@@ -161,15 +173,29 @@ impl DualPlayer {
                         f();
                     }
                     let audio = &item.audio;
-                    let (cable_result, headset_result) = std::thread::scope(|scope| {
-                        let h = headset.as_mut().map(|sink| scope.spawn(move || sink.play(audio)));
-                        let c = cable.play(audio);
-                        let h = h.map(|h| h.join().unwrap_or_else(|_| Err(EngineError::Device("travou".into()))));
-                        (c, h)
-                    });
-                    if let Err(e) = cable_result {
-                        warn(format!("CABLE falhou: {e}"));
-                    }
+                    let headset_result = match item.route {
+                        Route::Game => {
+                            let (cable_result, headset_result) = std::thread::scope(|scope| {
+                                let h = headset.as_mut().map(|sink| scope.spawn(move || sink.play(audio)));
+                                let c = cable.play(audio);
+                                let h = h.map(|h| {
+                                    h.join().unwrap_or_else(|_| Err(EngineError::Device("travou".into())))
+                                });
+                                (c, h)
+                            });
+                            if let Err(e) = cable_result {
+                                warn(format!("CABLE falhou: {e}"));
+                            }
+                            headset_result
+                        }
+                        Route::HeadsetOnly => {
+                            let result = headset.as_mut().map(|sink| sink.play(audio));
+                            if result.is_none() {
+                                warn(NO_HEADSET.to_string());
+                            }
+                            result
+                        }
+                    };
                     if let Some(Err(e)) = headset_result {
                         warn(format!("Fone falhou: {e}. Seguindo só no CABLE."));
                         headset = None;
@@ -185,8 +211,8 @@ impl DualPlayer {
 }
 
 impl Player for DualPlayer {
-    fn enqueue(&self, audio: Audio, on_start: Option<OnceFn>, on_done: Option<OnceFn>) {
-        let _ = self.tx.send(Item { audio, on_start, on_done });
+    fn enqueue(&self, audio: Audio, route: Route, on_start: Option<OnceFn>, on_done: Option<OnceFn>) {
+        let _ = self.tx.send(Item { audio, route, on_start, on_done });
     }
 }
 
@@ -247,12 +273,17 @@ mod tests {
 
     /// Enqueues clips 1..=n, logging start/done, and waits for the last one.
     fn run(player: &DualPlayer, log: &Log, n: usize) {
+        run_on(player, log, n, Route::Game)
+    }
+
+    fn run_on(player: &DualPlayer, log: &Log, n: usize, route: Route) {
         let (tx, rx) = mpsc::channel();
         for i in 1..=n {
             let (l1, l2) = (log.clone(), log.clone());
             let tx = tx.clone();
             player.enqueue(
                 clip(i as f32),
+                route,
                 Some(Box::new(move || l1.lock().unwrap().push(format!("start {i}")))),
                 Some(Box::new(move || {
                     l2.lock().unwrap().push(format!("done {i}"));
@@ -304,6 +335,35 @@ mod tests {
         let warnings = warnings.lock().unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].starts_with("Fone falhou"), "{warnings:?}");
+    }
+
+    #[test]
+    fn headset_only_never_touches_the_cable() {
+        let log = Log::default();
+        let player = DualPlayer::new(
+            Box::new(FakeSink { label: "cable", log: log.clone() }),
+            Some(Box::new(FakeSink { label: "headset", log: log.clone() })),
+            |_| {},
+        );
+        run_on(&player, &log, 1, Route::HeadsetOnly);
+        assert_eq!(*log.lock().unwrap(), ["start 1", "headset 1", "done 1"]);
+    }
+
+    #[test]
+    fn headset_only_without_headset_warns_and_finishes() {
+        let log = Log::default();
+        let warnings = Log::default();
+        let w = warnings.clone();
+        let player = DualPlayer::new(
+            Box::new(FakeSink { label: "cable", log: log.clone() }),
+            None,
+            move |m| w.lock().unwrap().push(m),
+        );
+        run_on(&player, &log, 1, Route::HeadsetOnly);
+        assert_eq!(*log.lock().unwrap(), ["start 1", "done 1"]);
+        let warnings = warnings.lock().unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].starts_with("Sem fone"), "{warnings:?}");
     }
 
     #[test]
