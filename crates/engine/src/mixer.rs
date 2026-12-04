@@ -4,7 +4,7 @@
 //! events it reports are handled on another thread (see `output`).
 
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::{HeapCons, HeapProd, HeapRb};
@@ -148,6 +148,10 @@ impl LiveRing {
 pub struct LiveProducer {
     prod: HeapProd<f32>,
 }
+
+/// The producer end of an output's live ring, shared so each hold of T can feed it in turn.
+/// Only the mic callback pushes, so the lock is never contended.
+pub type LiveSink = Arc<Mutex<LiveProducer>>;
 
 impl LiveProducer {
     /// Queues what fits; past 30 ms the newest samples are dropped (the consumer side owns the

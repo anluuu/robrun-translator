@@ -7,7 +7,7 @@ use rrt_engine::asr::Asr;
 use rrt_engine::devices::{default_device_names, list_devices, resolve_all};
 use rrt_engine::focus::FocusWatcher;
 use rrt_engine::keys::{Key, KeyEvent, KeyPoller, TalkEvent};
-use rrt_engine::output::{DeviceSink, DualPlayer, Route, Sink};
+use rrt_engine::output::{MixPlayer, MixerOutput, OutputSide, Route};
 use rrt_engine::pipeline::{Input, Notification, Pipeline, PipelineConfig};
 use rrt_engine::profiles::{Profile, ProfileStore};
 use rrt_engine::recorder::{Recorder, TakeOwner};
@@ -204,21 +204,25 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
             let _ = app.emit("engine://notification", note);
         })
     };
-    let cable_sink = DeviceSink::open(&devices.cable, settings.cable_volume)?;
+    let cable_out = Arc::new(MixerOutput::open(&devices.cable, settings.cable_volume)?);
     let mut headset_problem = None;
-    let headset_sink: Option<Box<dyn Sink>> =
-        match devices.headset.and_then(|headset| DeviceSink::open(&headset, settings.headset_volume)) {
-            Ok(sink) => Some(Box::new(sink)),
-            Err(e) => {
-                headset_problem = Some(format!("Fone desligado: {e}. A voz continua indo para o jogo."));
-                None
-            }
-        };
+    let headset_out = match devices.headset.and_then(|headset| MixerOutput::open(&headset, settings.headset_volume)) {
+        Ok(out) => Some(Arc::new(out)),
+        Err(e) => {
+            headset_problem = Some(format!("Fone desligado: {e}. A voz continua indo para o jogo."));
+            None
+        }
+    };
     let warn = {
         let notify = notify.clone();
         move |message: String| notify(Notification::Warning { message })
     };
-    let player = Arc::new(DualPlayer::new(Box::new(cable_sink), headset_sink, warn));
+    let player = Arc::new(MixPlayer::new(
+        cable_out.clone(),
+        headset_out.clone().map(|h| h as Arc<dyn OutputSide>),
+        warn,
+        |_| {},
+    ));
     let pipeline = Arc::new(Pipeline::new(
         Box::new((asr, glossary.hint())),
         Box::new(tts),
