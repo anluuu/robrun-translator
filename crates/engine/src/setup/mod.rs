@@ -1,0 +1,3 @@
+//! First run: what to download, how to download it, and whether this PC can run the translator.
+
+pub mod manifest;
