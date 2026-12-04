@@ -126,7 +126,7 @@ impl AppState {
     /// Reads `sounds.toml` and decodes every sound. Returns warnings for the window. An invalid
     /// file is set aside as `sounds.toml.bad` (so a later save cannot destroy it) and the
     /// soundboard starts empty.
-    fn load_sounds(&self) -> Vec<String> {
+    fn load_sounds(&self, player: &MixPlayer) -> Vec<String> {
         let mut warnings = Vec::new();
         let path = self.dir.sounds_file();
         let board = match SoundBoard::load(&path) {
@@ -142,6 +142,7 @@ impl AppState {
         for (i, entry) in board.sounds.iter().enumerate() {
             match decode_sound(&board.path_of(&self.dir, i)) {
                 Ok((sound, _)) => {
+                    player.prepare_sound(&sound.samples, sound.rate);
                     decoded.insert(entry.file.clone(), sound);
                 }
                 Err(e) => warnings.push(format!("O som \"{}\" não vai tocar: {e}", entry.name)),
@@ -288,23 +289,18 @@ pub fn get_sounds(state: State<'_, Arc<AppState>>) -> Vec<SoundEntry> {
     state.sounds().board.sounds.clone()
 }
 
-/// A file dropped on the window. Decoding can take a moment, so this runs off the UI thread.
+/// A file dropped on the window. Decoding and resampling can take a moment, so this runs off
+/// the UI thread and without holding the soundboard lock (sound keys keep working meanwhile).
 #[tauri::command]
 pub async fn add_sound(app: AppHandle, state: State<'_, Arc<AppState>>, path: String) -> Result<Vec<SoundEntry>, String> {
-    let reserved = state.engine()?.reserved.clone();
+    let engine = state.engine()?;
+    let source = PathBuf::from(&path);
+    let (sound, warning) = decode_sound(&source).map_err(|e| e.to_string())?;
+    engine.player.prepare_sound(&sound.samples, sound.rate);
     let mut sounds = state.sounds();
-    let (index, warning) = sounds.board.add(&state.dir, &PathBuf::from(&path), &reserved).map_err(|e| e.to_string())?;
-    let copy = sounds.board.path_of(&state.dir, index);
-    match decode_sound(&copy) {
-        Ok((sound, _)) => {
-            let file = sounds.board.sounds[index].file.clone();
-            sounds.decoded.insert(file, sound);
-        }
-        Err(e) => {
-            let _ = sounds.board.remove(&state.dir, index);
-            return Err(e.to_string());
-        }
-    }
+    let index = sounds.board.add_decoded(&state.dir, &source, &engine.reserved, &sound).map_err(|e| e.to_string())?;
+    let file = sounds.board.sounds[index].file.clone();
+    sounds.decoded.insert(file, sound);
     if let Some(message) = warning {
         let _ = app.emit("engine://notification", Notification::Warning { message });
     }
@@ -413,7 +409,7 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     };
     let live = LiveOutputs { cable: cable_out.live_sink(), cable_rate: cable_out.rate(), monitor };
 
-    let sound_warnings = state.load_sounds();
+    let sound_warnings = state.load_sounds(&player);
 
     let parse = |value: &str| Key::parse(value).ok_or_else(|| EngineError::Settings(format!("tecla inválida: {value}")));
     let talk_key = parse(&settings.talk_key)?;
@@ -425,9 +421,41 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
         .collect();
     let only_when_focused = settings.only_when_game_focused;
     let mut focus = FocusWatcher::new(&settings.game_process);
+
+    // Taps (profile, sounds, stop) run on their own thread: they take the soundboard and
+    // profile locks, and the key thread must never wait, or a T release (ending live voice on
+    // the CABLE) would wait with it.
+    let (tap_tx, tap_rx) = std::sync::mpsc::channel::<Key>();
+    {
+        let (notify, player, app, state) = (notify.clone(), player.clone(), app.clone(), state.clone());
+        std::thread::Builder::new()
+            .name("key-taps".into())
+            .spawn(move || {
+                for key in tap_rx {
+                    let action = action_for(key, &action_keys, &state.sounds().board);
+                    match action {
+                        Some(Action::Profile) => {
+                            let _ = state.change_profiles(&app, |book| {
+                                book.next();
+                                Ok(())
+                            });
+                        }
+                        Some(Action::StopSound) => player.stop_sound(),
+                        Some(Action::Sound(index)) => {
+                            if let Err(message) = state.play_sound(&player, index, Route::Game) {
+                                notify(Notification::Warning { message });
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            })
+            .map_err(|e| EngineError::Device(format!("thread das teclas: {e}")))?;
+    }
+
     let keys = {
-        let (recorder, pipeline, notify, player) = (recorder.clone(), pipeline.clone(), notify.clone(), player.clone());
-        let (app, state) = (app.clone(), state.clone());
+        let (recorder, pipeline, notify) = (recorder.clone(), pipeline.clone(), notify.clone());
+        let state = state.clone();
         KeyPoller::spawn(
             talk_key,
             taps,
@@ -461,22 +489,7 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
                     });
                 }
                 KeyEvent::Tap(key) => {
-                    let action = action_for(key, &action_keys, &state.sounds().board);
-                    match action {
-                        Some(Action::Profile) => {
-                            let _ = state.change_profiles(&app, |book| {
-                                book.next();
-                                Ok(())
-                            });
-                        }
-                        Some(Action::StopSound) => player.stop_sound(),
-                        Some(Action::Sound(index)) => {
-                            if let Err(message) = state.play_sound(&player, index, Route::Game) {
-                                notify(Notification::Warning { message });
-                            }
-                        }
-                        None => {}
-                    }
+                    let _ = tap_tx.send(key);
                 }
             },
         )

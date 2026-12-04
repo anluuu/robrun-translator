@@ -95,40 +95,60 @@ impl SoundBoard {
         dir.sounds_dir().join(&self.sounds[index].file)
     }
 
-    /// Decodes `source` first (a bad file adds nothing), copies it into `sounds/` and gives it
-    /// the first key in Num1..Num9 not used by another sound nor in `reserved`. Returns the new
-    /// index and a warning if the sound was cut.
+    /// Decodes `source` (a bad file adds nothing), then `add_decoded`. Returns the new index and
+    /// a warning if the sound was cut.
     pub fn add(&mut self, dir: &DataDir, source: &Path, reserved: &[Key]) -> Result<(usize, Option<String>), EngineError> {
+        self.free_key(reserved)?;
+        let (sound, warning) = decode_sound(source)?;
+        Ok((self.add_decoded(dir, source, reserved, &sound)?, warning))
+    }
+
+    /// The first key in Num1..Num9 not used by another sound nor in `reserved`.
+    fn free_key(&self, reserved: &[Key]) -> Result<String, EngineError> {
         if self.sounds.len() >= MAX_SOUNDS {
             return Err(EngineError::Audio(format!("já tem {MAX_SOUNDS} sons; remova um antes de adicionar outro")));
         }
         let used: Vec<Key> = self.sounds.iter().filter_map(|s| Key::parse(&s.key)).collect();
-        let key = SOUND_KEYS
+        SOUND_KEYS
             .iter()
             .find(|k| Key::parse(k).is_some_and(|key| !used.contains(&key) && !reserved.contains(&key)))
             .map(|k| k.to_string())
-            .ok_or_else(|| EngineError::Audio("não sobrou tecla livre de Num1 a Num9".into()))?;
-        let (sound, warning) = decode_sound(source)?;
+            .ok_or_else(|| EngineError::Audio("não sobrou tecla livre de Num1 a Num9".into()))
+    }
 
+    /// Stores an already decoded sound (named after `source`) in `sounds/` as a WAV of what
+    /// plays (mono, at most 30 s), so a huge original costs nothing, and gives it a free key.
+    /// Fast: callers can decode first without holding a lock.
+    pub fn add_decoded(&mut self, dir: &DataDir, source: &Path, reserved: &[Key], sound: &Sound) -> Result<usize, EngineError> {
+        let key = self.free_key(reserved)?;
         let folder = dir.sounds_dir();
-        std::fs::create_dir_all(&folder)
-            .map_err(|e| EngineError::Audio(format!("não consegui criar {}: {e}", folder.display())))?;
+        let fail = |e: &dyn std::fmt::Display| EngineError::Audio(format!("não consegui guardar \"{}\": {e}", file_label(source)));
+        std::fs::create_dir_all(&folder).map_err(|e| fail(&e))?;
         let stem = source.file_stem().map_or("som".into(), |s| s.to_string_lossy().into_owned());
-        let ext = source.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
         let file = (1..)
-            .map(|n| if n == 1 { format!("{stem}{ext}") } else { format!("{stem}-{n}{ext}") })
+            .map(|n| if n == 1 { format!("{stem}.wav") } else { format!("{stem}-{n}.wav") })
             .find(|f| !folder.join(f).exists())
             .expect("some free name");
-        std::fs::copy(source, folder.join(&file))
-            .map_err(|e| EngineError::Audio(format!("não consegui copiar \"{}\": {e}", file_label(source))))?;
-
+        let spec = hound::WavSpec { channels: 1, sample_rate: sound.rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        let path = folder.join(&file);
+        let written = (|| {
+            let mut w = hound::WavWriter::create(&path, spec)?;
+            for &s in sound.samples.iter() {
+                w.write_sample(s)?;
+            }
+            w.finalize()
+        })();
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&path);
+            return Err(fail(&e));
+        }
         self.sounds.push(SoundEntry {
             name: sound.name.chars().take(NAME_MAX_CHARS).collect(),
             emoji: DEFAULT_EMOJI.into(),
             file,
             key,
         });
-        Ok((self.sounds.len() - 1, warning))
+        Ok(self.sounds.len() - 1)
     }
 
     /// Forgets a sound and deletes its copy.
@@ -353,6 +373,32 @@ mod tests {
         }
         std::fs::remove_file(&src).unwrap();
         assert!(decode_sound(&board.path_of(&dir, 0)).is_ok(), "plays from the copy, not the original");
+    }
+
+    #[test]
+    fn add_stores_only_the_30s_that_play() {
+        let (tmp, dir) = data_dir();
+        let src = wav(tmp.path(), "long.wav", 8_000, 2, 8_000 * 35, |i| (i as f32 * 0.05).sin() * 0.3);
+        let mut board = SoundBoard::default();
+        let (index, warning) = board.add(&dir, &src, &[]).unwrap();
+        assert!(warning.is_some());
+        let copy = board.path_of(&dir, index);
+        let spec = hound::WavReader::open(&copy).unwrap().spec();
+        assert_eq!(spec.channels, 1);
+        assert_eq!(hound::WavReader::open(&copy).unwrap().duration(), 8_000 * 30);
+        let (again, _) = decode_sound(&copy).unwrap();
+        assert_eq!(again.samples.len(), 8_000 * 30);
+    }
+
+    #[test]
+    fn add_decoded_takes_an_already_decoded_sound() {
+        let (tmp, dir) = data_dir();
+        let src = tone(tmp.path(), "a.wav");
+        let (sound, _) = decode_sound(&src).unwrap();
+        let mut board = SoundBoard::default();
+        let index = board.add_decoded(&dir, &src, &[], &sound).unwrap();
+        assert_eq!(board.sounds[index].key, "Num1");
+        assert_eq!(decode_sound(&board.path_of(&dir, index)).unwrap().0.samples.len(), sound.samples.len());
     }
 
     #[test]

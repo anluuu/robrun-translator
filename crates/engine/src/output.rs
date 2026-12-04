@@ -226,6 +226,8 @@ impl State {
 
     /// Marks a side gone: its queued clips count as finished there, and it is never used again.
     fn kill(&mut self, i: usize, preview_hint: bool, acts: &mut Vec<Act>) {
+        // Events it reported before dying still count (a clip that finished there is finished).
+        self.handle_events(i, acts);
         self.sides[i].dead = true;
         let name = self.sides[i].out.name().to_string();
         let mut dropped = Vec::new();
@@ -299,20 +301,36 @@ impl State {
         targets
     }
 
-    fn sound_for(&mut self, samples: &Arc<Vec<f32>>, rate: u32, side_rate: u32) -> Arc<Vec<f32>> {
+    /// The copy of a sound at `side_rate`, if it is the source itself or already resampled.
+    fn cached_sound(&self, samples: &Arc<Vec<f32>>, rate: u32, side_rate: u32) -> Option<Arc<Vec<f32>>> {
         if rate == side_rate {
-            return samples.clone();
+            return Some(samples.clone());
         }
-        let key = (Arc::as_ptr(samples) as usize, side_rate);
-        if let Some((_, resampled)) = self.sound_cache.get(&key) {
-            return resampled.clone();
-        }
+        self.sound_cache.get(&(Arc::as_ptr(samples) as usize, side_rate)).map(|(_, r)| r.clone())
+    }
+
+    fn cache_sound(&mut self, samples: &Arc<Vec<f32>>, side_rate: u32, resampled: Arc<Vec<f32>>) {
         if self.sound_cache.len() >= SOUND_CACHE_MAX {
             self.sound_cache.clear();
         }
-        let resampled = Arc::new(resample(&Audio { samples: samples.to_vec(), rate }, side_rate).samples);
-        self.sound_cache.insert(key, (samples.clone(), resampled.clone()));
-        resampled
+        self.sound_cache.insert((Arc::as_ptr(samples) as usize, side_rate), (samples.clone(), resampled));
+    }
+
+    fn handle_events(&mut self, i: usize, acts: &mut Vec<Act>) {
+        for event in self.sides[i].out.take_events() {
+            match event {
+                MixEvent::Started(id) => self.started(id, acts),
+                MixEvent::Finished(id) => self.side_finished(id, acts),
+                MixEvent::SoundProgress { name, played } if self.sound_reporter == Some(i) => {
+                    acts.push(Act::Sound(SoundState { playing: Some(name), progress: played }));
+                }
+                MixEvent::SoundEnded if self.sound_reporter == Some(i) => {
+                    self.sound_reporter = None;
+                    acts.push(Act::Sound(SoundState { playing: None, progress: 0.0 }));
+                }
+                _ => {}
+            }
+        }
     }
 
     fn poll(&mut self, acts: &mut Vec<Act>) {
@@ -320,20 +338,7 @@ impl State {
             if self.sides[i].dead {
                 continue;
             }
-            for event in self.sides[i].out.take_events() {
-                match event {
-                    MixEvent::Started(id) => self.started(id, acts),
-                    MixEvent::Finished(id) => self.side_finished(id, acts),
-                    MixEvent::SoundProgress { name, played } if self.sound_reporter == Some(i) => {
-                        acts.push(Act::Sound(SoundState { playing: Some(name), progress: played }));
-                    }
-                    MixEvent::SoundEnded if self.sound_reporter == Some(i) => {
-                        self.sound_reporter = None;
-                        acts.push(Act::Sound(SoundState { playing: None, progress: 0.0 }));
-                    }
-                    _ => {}
-                }
-            }
+            self.handle_events(i, acts);
             if !self.sides[i].out.alive() {
                 self.kill(i, false, acts);
             }
@@ -401,8 +406,26 @@ impl MixPlayer {
         MixPlayer { inner }
     }
 
+    /// Resamples a sound for every output now (it can take tens of ms for 30 s of audio), so
+    /// playing it later is instant. The state lock is not held while resampling, so phrases,
+    /// events and other callers never wait on it.
+    pub fn prepare_sound(&self, samples: &Arc<Vec<f32>>, rate: u32) {
+        let missing: Vec<u32> = {
+            let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut rates: Vec<u32> = state.sides.iter().map(|s| s.out.rate()).collect();
+            rates.sort_unstable();
+            rates.dedup();
+            rates.into_iter().filter(|&r| state.cached_sound(samples, rate, r).is_none()).collect()
+        };
+        for side_rate in missing {
+            let resampled = Arc::new(resample(&Audio { samples: samples.to_vec(), rate }, side_rate).samples);
+            self.inner.with_state(|state, _| state.cache_sound(samples, side_rate, resampled));
+        }
+    }
+
     /// Plays a sound, cutting off whatever sound is playing anywhere.
     pub fn play_sound(&self, name: &str, samples: Arc<Vec<f32>>, rate: u32, route: Route) {
+        self.prepare_sound(&samples, rate);
         self.inner.with_state(|state, acts| {
             let targets = state.targets(route, acts);
             for side in state.sides.iter().filter(|s| !s.dead) {
@@ -410,7 +433,11 @@ impl MixPlayer {
             }
             state.sound_reporter = targets.first().copied();
             for &i in &targets {
-                let resampled = state.sound_for(&samples, rate, state.sides[i].out.rate());
+                let side_rate = state.sides[i].out.rate();
+                // Only missing if the cache was just cleared by another sound: rare, and still correct.
+                let resampled = state.cached_sound(&samples, rate, side_rate).unwrap_or_else(|| {
+                    Arc::new(resample(&Audio { samples: samples.to_vec(), rate }, side_rate).samples)
+                });
                 state.sides[i].out.with_core(&mut |core| core.play_sound(name.to_string(), resampled.clone()));
             }
             if !targets.is_empty() {
@@ -674,6 +701,23 @@ mod tests {
         assert!(warnings[0].starts_with("CABLE falhou"), "{warnings:?}");
     }
 
+    /// A side killed before the events thread read its last events must still count its
+    /// finished clips, or on_done never fires and the window never returns to "pronto".
+    #[test]
+    fn side_killed_with_unread_events_still_finishes_the_phrase() {
+        let (log, warnings) = (Log::default(), Log::default());
+        let (cable, headset) = (FakeSide::new(24_000), FakeSide::new(24_000));
+        let p = player(&cable, Some(&headset), &warnings);
+        let done = enqueue(&p, &log, 1, Route::Game);
+        // Holding the state lock keeps the events thread from polling in between.
+        p.inner.with_state(|state, acts| {
+            cable.render(8);
+            headset.render(8);
+            state.kill(1, false, acts);
+        });
+        wait(&done);
+    }
+
     #[test]
     fn stalled_side_finishes_its_phrases() {
         let (log, warnings) = (Log::default(), Log::default());
@@ -706,6 +750,19 @@ mod tests {
         p.play_sound("a", Arc::new(vec![0.5; 44_100]), 44_100, Route::Game);
         let n = heard(&cable.render(50_000));
         assert!((n as i64 - 48_000).abs() <= 480, "{n}");
+    }
+
+    #[test]
+    fn prepared_sound_is_resampled_once_per_output_rate() {
+        let warnings = Log::default();
+        let (cable, headset) = (FakeSide::new(48_000), FakeSide::new(48_000));
+        let p = player(&cable, Some(&headset), &warnings);
+        let sound = Arc::new(vec![0.5; 4_410]);
+        p.prepare_sound(&sound, 44_100);
+        assert_eq!(p.inner.state.lock().unwrap().sound_cache.len(), 1, "one entry for the one rate in use");
+        p.play_sound("a", sound.clone(), 44_100, Route::Game);
+        assert_eq!(p.inner.state.lock().unwrap().sound_cache.len(), 1);
+        assert!((heard(&cable.render(6_000)) as i64 - 4_800).abs() <= 48);
     }
 
     #[test]
