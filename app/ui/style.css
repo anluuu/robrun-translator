@@ -110,3 +110,28 @@ button.accent { background: var(--acc); border-color: var(--acc); color: #fff; f
 button.holding { border-color: var(--acc); background: rgba(255, 92, 57, .18); }
 select, input:not([type=range]) { padding: 4px 8px; }
 input.emoji { width: 46px; text-align: center; font-size: 16px; }
+
+.bar .state { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.focus { color: var(--dim); font-size: 12px; white-space: nowrap; flex: none; }
+.focus.on { color: var(--ok); }
+.gear { font-size: 16px; line-height: 1; flex: none; }
+.gear.disabled { opacity: .35; cursor: default; }
+footer { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 8px; padding-right: 8px; }
+footer .key { padding: 1px 4px; }
+.field { display: flex; align-items: center; gap: 10px; margin: 7px 0; }
+.field > span:first-child { width: 130px; flex: none; color: var(--dim); }
+.field > select, .field > input { flex: 1; min-width: 0; }
+.field input[type=number] { flex: none; width: 80px; }
+#settings .slider > span:first-child { width: 130px; }
+.hint { margin: -4px 0 6px 140px; }
+.check { margin-top: 8px; cursor: pointer; }
+.check.on .sw { background: var(--ok); }
+.check.on .sw::after { left: 21px; }
+#s-keys-msg.capture { color: var(--acc); }
+.swapping { color: var(--warn); text-transform: none; letter-spacing: 0; }
+.glossary { display: flex; flex-direction: column; gap: 5px; margin: 6px 0; }
+.g { display: flex; align-items: center; gap: 6px; }
+.g input { flex: 1; min-width: 0; }
+.g .arrow { color: var(--dim); flex: none; }
+.g .x { color: var(--dim); cursor: pointer; padding: 0 4px; flex: none; }
+.g .x:hover { color: var(--err); }

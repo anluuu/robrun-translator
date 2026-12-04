@@ -91,6 +91,11 @@ fn watched_taps(profile: Key, summon: Key, board: &SoundBoard) -> Vec<Key> {
 /// The summon key in the game: the main window comes over the game, in front, with focus.
 fn summon_main(app: &AppHandle, state: &AppState) {
     let Some(window) = app.get_webview_window("main") else { return };
+    // Pressed in the window itself (keys not limited to the game): the window's own key
+    // handler sends it back; summoning here too would undo that.
+    if window.is_focused().unwrap_or(false) {
+        return;
+    }
     state.summoned.store(true, Ordering::SeqCst);
     let _ = window.unminimize();
     let _ = window.show();

@@ -1,4 +1,4 @@
-// Main window: engine state, profile row and the "ajustar efeitos" drawer.
+// Main window: engine state, profile row, the "ajustar efeitos" drawer and the ⚙ screen.
 // Text is Portuguese; event and command names come from engine_host.rs.
 const { listen } = window.__TAURI__.event;
 const { invoke } = window.__TAURI__.core;
@@ -30,10 +30,24 @@ let stopKey = ""; // the key that stops a sound ("" = none)
 let translationOn = true;
 let playing = null; // { name, progress } while a sound plays
 let previewing = null; // name of a sound clicked in the window (headset only)
-// Waiting for a key press: { file } for a sound, { file: null } for "Parar". `message` is
-// what the line under the grid says (the prompt, or why the last key was refused).
+// Waiting for a key press: { file } for a sound, { file: null } for "Parar", { setting } for a
+// key of the ⚙ screen ("talk_key"…). `message` is what the line under the grid (or under the
+// keys card) says: the prompt, or why the last key was refused.
 let capturing = null;
 let captureQueue = []; // files of sounds just added, still waiting for a key
+let settings = null; // Settings from the engine, once it has started
+let settingsOpen = false;
+let devices = { inputs: [], outputs: [] }; // Windows' device names, read when ⚙ opens
+let glossaryRows = []; // { pt, en, saved } shown in ⚙; unsaved rows are new ones not filled in yet
+let glossarySaved = []; // [pt, en] pairs the glossary file holds, put back after a refusal
+let swapping = false; // a device change is opening the new devices
+
+const NO_HEADSET = "\u0000nenhum"; // the "nenhum" option of the headset list
+
+// The home screen is showing (not the drawer, not ⚙): it sizes the window to its content.
+function onHome() {
+  return !editing && !settingsOpen;
+}
 
 // ---------- window size ----------
 
@@ -71,6 +85,7 @@ function onNotification(n) {
   switch (n.state) {
     case "Ready":
       setState("pronto", "ready");
+      if (!settings) loadSettings();
       break;
     case "Recording":
       setState("gravando…", "busy");
@@ -108,6 +123,7 @@ function onFatal(f) {
   setState("não deu para iniciar", "error");
   $("home").hidden = true;
   $("drawer").hidden = true;
+  $("settings").hidden = true;
   $("fatal").textContent = f.message + "\nConfira os arquivos em " + f.data_dir + " e reinicie.";
   $("fatal").hidden = false;
   resize(300);
@@ -146,7 +162,7 @@ function renderProfiles() {
 function onProfiles(newBook) {
   book = newBook;
   renderProfiles();
-  if (!editing) resize(homeHeight());
+  if (onHome()) resize(homeHeight());
 }
 
 // ---------- translation toggle ----------
@@ -240,8 +256,9 @@ function renderPlaying() {
     tile.querySelector(".progress i").style.width = on ? Math.round(playing.progress * 100) + "%" : "0";
   }
   const line = $("playing");
-  line.classList.toggle("capture", capturing !== null);
-  if (capturing) {
+  const soundCapture = capturing !== null && !capturing.setting;
+  line.classList.toggle("capture", soundCapture);
+  if (soundCapture) {
     line.textContent = capturing.message;
     line.title = capturing.message;
   } else {
@@ -295,14 +312,52 @@ function nextCapture() {
 
 // Done with this key. `stopAll` (Esc) also forgets the other sounds waiting for one.
 function endCapture(stopAll) {
+  const wasSetting = capturing !== null && capturing.setting;
   capturing = null;
   if (stopAll) captureQueue = [];
-  if (nextCapture()) return;
+  if (!wasSetting && nextCapture()) return;
   if ($("warn").textContent === GAME_HINT) $("warn").hidden = true;
   renderSounds();
+  if (settingsOpen) renderSettingKeys();
+}
+
+// The names the settings keys have in the window ("talk_key" is what settings.toml calls it).
+const KEY_LABELS = { talk_key: "falar", profile_key: "trocar de perfil", summon_key: "chamar esta janela" };
+
+function startSettingCapture(setting) {
+  capturing = { setting, message: "Aperte a tecla para " + KEY_LABELS[setting] + " · Esc cancela" };
+  if ($("warn").hidden) showWarn(GAME_HINT);
+  renderSettingKeys();
+}
+
+// A key for the ⚙ screen: never empty, never one of the other two, never a soundboard key
+// (the engine says whose).
+async function pickSettingKey(key) {
+  const setting = capturing.setting;
+  const other = Object.keys(KEY_LABELS).find((k) => k !== setting && settings[k] === key);
+  if (key === "") {
+    capturing.message = "Essa tecla não pode ficar sem nada · aperte outra (Esc cancela)";
+  } else if (other) {
+    capturing.message = key + " já é a tecla de " + KEY_LABELS[other] + " · aperte outra (Esc cancela)";
+  } else {
+    try {
+      settings = await invoke("set_settings", { settings: { ...settings, [setting]: key } });
+      renderKeys();
+      return endCapture(false);
+    } catch (e) {
+      capturing.message = plainSettingsError(e) + " · aperte outra (Esc cancela)";
+    }
+  }
+  renderSettingKeys();
+}
+
+// "talk_key: Num1 já é a tecla de …" reads as "Num1 já é a tecla de …" in the window.
+function plainSettingsError(e) {
+  return String(e).replace(/^\w+_key:? /, "");
 }
 
 async function pickKey(key) {
+  if (capturing.setting) return pickSettingKey(key);
   const file = capturing.file;
   const index = file === null ? null : sounds.findIndex((s) => s.file === file);
   if (index === -1) return endCapture(false);
@@ -320,8 +375,15 @@ function wireCapture() {
     "keydown",
     (e) => {
       if (!capturing) {
-        // Brought over the game by the summon key: Esc sends it back (no-op otherwise).
-        if (e.code === "Escape") invoke("hide_main").catch(() => {});
+        // In a text field, Esc only leaves the field (and keys are for typing).
+        if (isTextField(e.target)) {
+          if (e.code === "Escape") e.target.blur();
+          return;
+        }
+        // Brought over the game by the summon key: Esc or the summon key send it back
+        // (no-op when the window was opened normally).
+        const summon = settings !== null && keyName(e.code) === settings.summon_key;
+        if (e.code === "Escape" || summon) invoke("hide_main").catch(() => {});
         return;
       }
       e.preventDefault(); // F5 must not reload the window, etc.
@@ -355,12 +417,17 @@ function onSound(state) {
   renderPlaying();
 }
 
+function isTextField(el) {
+  return el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && el.type !== "range");
+}
+
 function onSounds(board) {
   sounds = board.sounds;
   stopKey = board.stop_key;
-  if (capturing && captureTarget(capturing.file) === null) capturing = null; // its sound was removed
+  // Its sound was removed.
+  if (capturing && !capturing.setting && captureTarget(capturing.file) === null) capturing = null;
   renderSounds();
-  if (!editing) resize(homeHeight());
+  if (onHome()) resize(homeHeight());
 }
 
 // Adds each file, then asks for a key for each new sound in turn.
@@ -390,7 +457,7 @@ function wireSounds() {
         break;
       case "drop":
         grid.classList.remove("dragging");
-        if (!editing) addFiles(e.payload.paths);
+        if (onHome()) addFiles(e.payload.paths);
         break;
       default:
         grid.classList.remove("dragging");
@@ -491,12 +558,14 @@ async function openDrawer(index, draft) {
   renderDrawer();
   $("home").hidden = true;
   $("drawer").hidden = false;
+  $("gear").classList.add("disabled");
   resize(640);
 }
 
 function closeDrawer() {
   editing = null;
   $("drawer").hidden = true;
+  $("gear").classList.remove("disabled");
   $("home").hidden = false;
   renderProfiles();
   resize(homeHeight());
@@ -574,11 +643,279 @@ function wireDrawer() {
   test.addEventListener("pointerleave", release);
 }
 
+// ---------- keys everywhere, focus in the top bar ----------
+
+// Every badge that shows one of the settings keys (translation card, profile title, footer).
+function renderKeys() {
+  if (!settings) return;
+  for (const el of document.querySelectorAll("[data-key]")) el.textContent = settings[el.dataset.key];
+}
+
+async function loadSettings() {
+  try {
+    settings = await invoke("get_settings");
+    renderKeys();
+  } catch {
+    // still loading: the next "pronto" tries again
+  }
+}
+
+function onSettings(s) {
+  settings = s;
+  renderKeys();
+  if (settingsOpen) renderSettings();
+}
+
+// "App" (this window) counts as out of focus: the keys only work in the game.
+function onFocus(foreground) {
+  const on = foreground === "Game";
+  $("focus").textContent = on ? "· Rob Run em foco" : "· Rob Run fora de foco";
+  $("focus").classList.toggle("on", on);
+}
+
+// ---------- ⚙ screen ----------
+
+// The Windows name a setting points to: "" stays "" (Windows' default), otherwise the first
+// device whose name contains it (that is how the engine finds it), or null if none does.
+function resolveName(names, query) {
+  if (query.trim() === "") return "";
+  const q = query.trim().toLowerCase();
+  return names.find((n) => n.toLowerCase() === q) ?? names.find((n) => n.toLowerCase().includes(q)) ?? null;
+}
+
+function fillSelect(select, options, value) {
+  select.replaceChildren();
+  for (const { value: v, label, disabled } of options) {
+    const o = document.createElement("option");
+    o.value = v;
+    o.textContent = label;
+    o.disabled = !!disabled;
+    select.append(o);
+  }
+  select.value = value;
+}
+
+// A setting that matches no device is still listed, so the list shows what is saved.
+function deviceOptions(names, query, extra) {
+  const resolved = resolveName(names, query);
+  const options = names.map((n) => ({ value: n, label: n }));
+  if (resolved === null) options.unshift({ value: query, label: query + " (não encontrado)" });
+  return { options: [...extra, ...options], value: resolved ?? query };
+}
+
+function renderDevices() {
+  const s = settings;
+  const cable = resolveName(devices.outputs, s.cable);
+  const headset = s.use_headset ? resolveName(devices.outputs, s.headset) : null;
+
+  const mic = deviceOptions(devices.inputs, s.mic, [{ value: "", label: "padrão do Windows" }]);
+  fillSelect($("s-mic"), mic.options, mic.value);
+
+  // The CABLE is never the headset, and the other way round: the other list's pick is greyed out.
+  const out = deviceOptions(devices.outputs, s.cable, []);
+  out.options.forEach((o) => (o.disabled = headset !== null && headset !== "" && o.value === headset));
+  fillSelect($("s-cable"), out.options, out.value);
+
+  const hs = deviceOptions(devices.outputs, s.headset, [{ value: "", label: "padrão do Windows" }]);
+  hs.options.forEach((o) => (o.disabled = o.value !== "" && o.value === cable));
+  hs.options.push({ value: NO_HEADSET, label: "nenhum" });
+  fillSelect($("s-headset"), hs.options, s.use_headset ? hs.value : NO_HEADSET);
+
+  for (const [id, volume] of [["s-cable-volume", s.cable_volume], ["s-headset-volume", s.headset_volume]]) {
+    $(id).value = String(Math.round(volume * 100));
+    $(id + "-v").textContent = Math.round(volume * 100) + "%";
+  }
+  $("s-headset-volume").disabled = !s.use_headset;
+  $("s-monitor").classList.toggle("on", s.monitor_live_voice);
+  $("s-monitor").setAttribute("aria-checked", String(s.monitor_live_voice));
+  renderSwapping();
+}
+
+function renderSwapping() {
+  $("s-swapping").hidden = !swapping;
+  for (const id of ["s-mic", "s-cable", "s-headset"]) $(id).disabled = swapping;
+}
+
+function settingBadge(setting) {
+  const key = document.createElement("span");
+  const listening = capturing !== null && capturing.setting === setting;
+  key.className = "key pick" + (listening ? " listening" : "");
+  key.textContent = listening ? "aperte…" : settings[setting];
+  key.title = "clique para trocar a tecla";
+  key.addEventListener("click", () => {
+    if (listening) endCapture(true);
+    else startSettingCapture(setting);
+  });
+  return key;
+}
+
+function renderSettingKeys() {
+  for (const setting of Object.keys(KEY_LABELS)) $("s-" + setting).replaceChildren(settingBadge(setting));
+  const settingCapture = capturing !== null && capturing.setting;
+  $("s-keys-msg").textContent = settingCapture ? capturing.message : "clique numa tecla para trocar";
+  $("s-keys-msg").classList.toggle("capture", !!settingCapture);
+}
+
+function renderSettings() {
+  renderDevices();
+  renderSettingKeys();
+  $("s-focus-only").classList.toggle("on", settings.only_when_game_focused);
+  $("s-focus-only").setAttribute("aria-checked", String(settings.only_when_game_focused));
+  $("s-process").value = settings.game_process;
+  $("s-min").value = settings.min_speech_s;
+  $("s-max").value = settings.max_speech_s;
+  $("s-nospeech").value = settings.no_speech_threshold;
+}
+
+// Saves one change at once. A refusal shows why, and every control goes back to what is saved.
+async function saveSettings(patch, isDevice = false) {
+  if (isDevice) {
+    swapping = true;
+    renderSwapping();
+  }
+  try {
+    settings = await invoke("set_settings", { settings: { ...settings, ...patch } });
+  } catch (e) {
+    showWarn(plainSettingsError(e));
+  } finally {
+    swapping = false;
+    renderSettings();
+    renderKeys();
+  }
+}
+
+function renderGlossary() {
+  const box = $("glossary");
+  box.replaceChildren();
+  glossaryRows.forEach((row, i) => {
+    const line = document.createElement("div");
+    line.className = "g";
+    const pt = document.createElement("input");
+    pt.value = row.pt;
+    pt.placeholder = "como eu falo";
+    pt.spellcheck = false;
+    const en = document.createElement("input");
+    en.value = row.en;
+    en.placeholder = "como sai em inglês";
+    en.spellcheck = false;
+    const arrow = document.createElement("span");
+    arrow.className = "arrow";
+    arrow.textContent = "→";
+    const x = document.createElement("span");
+    x.className = "x";
+    x.textContent = "✕";
+    x.title = "remover";
+    for (const [input, side] of [[pt, "pt"], [en, "en"]]) {
+      input.addEventListener("input", () => (row[side] = input.value));
+      input.addEventListener("change", saveGlossary);
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") input.blur();
+      });
+    }
+    x.addEventListener("click", () => {
+      glossaryRows.splice(i, 1);
+      if (row.saved) saveGlossary();
+      else renderGlossary();
+    });
+    line.append(pt, arrow, en, x);
+    box.append(line);
+  });
+}
+
+function savedRows(terms) {
+  return terms.map(([pt, en]) => ({ pt, en, saved: true }));
+}
+
+// Sends the saved rows as edited, plus new rows once both sides are filled in. New rows still
+// half empty wait (they are not refused); a refusal puts the saved list back.
+async function saveGlossary() {
+  const ready = (r) => r.saved || (r.pt.trim() !== "" && r.en.trim() !== "");
+  const terms = glossaryRows.filter(ready).map((r) => [r.pt, r.en]);
+  const waiting = glossaryRows.filter((r) => !ready(r));
+  if (JSON.stringify(terms) === JSON.stringify(glossarySaved)) return renderGlossary();
+  try {
+    const saved = await invoke("set_glossary", { glossary: { terms } });
+    glossaryRows = [...savedRows(saved.terms), ...waiting];
+  } catch (e) {
+    showWarn(String(e));
+    glossaryRows = [...savedRows(glossarySaved), ...waiting];
+  }
+  glossarySaved = glossaryRows.filter((r) => r.saved).map((r) => [r.pt, r.en]);
+  renderGlossary();
+}
+
+async function openSettings() {
+  if (editing || settingsOpen) return;
+  try {
+    settings = await call("get_settings");
+    devices = await call("list_audio_devices");
+    glossarySaved = (await call("get_glossary")).terms;
+  } catch {
+    return; // message already shown
+  }
+  glossaryRows = savedRows(glossarySaved);
+  settingsOpen = true;
+  renderSettings();
+  renderGlossary();
+  $("home").hidden = true;
+  $("settings").hidden = false;
+  resize(640);
+}
+
+function closeSettings() {
+  if (capturing && capturing.setting) endCapture(true);
+  settingsOpen = false;
+  $("settings").hidden = true;
+  $("home").hidden = false;
+  resize(homeHeight());
+}
+
+function wireSettings() {
+  $("gear").addEventListener("click", () => (settingsOpen ? closeSettings() : openSettings()));
+  $("settings-back").addEventListener("click", closeSettings);
+  $("s-mic").addEventListener("change", (e) => saveSettings({ mic: e.target.value }, true));
+  $("s-cable").addEventListener("change", (e) => saveSettings({ cable: e.target.value }, true));
+  $("s-headset").addEventListener("change", (e) => {
+    const v = e.target.value;
+    saveSettings(v === NO_HEADSET ? { use_headset: false } : { use_headset: true, headset: v }, true);
+  });
+  for (const [id, setting] of [["s-cable-volume", "cable_volume"], ["s-headset-volume", "headset_volume"]]) {
+    $(id).addEventListener("input", (e) => ($(id + "-v").textContent = e.target.value + "%"));
+    $(id).addEventListener("change", (e) => saveSettings({ [setting]: Number(e.target.value) / 100 }));
+  }
+  $("s-monitor").addEventListener("click", () => saveSettings({ monitor_live_voice: !settings.monitor_live_voice }, true));
+  $("s-focus-only").addEventListener("click", () =>
+    saveSettings({ only_when_game_focused: !settings.only_when_game_focused }),
+  );
+  $("s-process").addEventListener("change", (e) => saveSettings({ game_process: e.target.value.trim() }));
+  for (const input of document.querySelectorAll("#settings input[type=number]")) {
+    input.addEventListener("change", () => {
+      const v = Number(input.value);
+      if (input.value.trim() === "" || !Number.isFinite(v)) return renderSettings();
+      const clamped = Math.min(Number(input.max), Math.max(Number(input.min), v));
+      saveSettings({ [input.dataset.setting]: clamped });
+    });
+  }
+  for (const input of document.querySelectorAll("#settings input:not([type=range])")) {
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") input.blur();
+    });
+  }
+  $("g-add").addEventListener("click", () => {
+    glossaryRows.push({ pt: "", en: "", saved: false });
+    renderGlossary();
+    $("glossary").lastChild.querySelector("input").focus();
+  });
+}
+
 (async () => {
   wireDrawer();
   wireTranslation();
   wireSounds();
   wireCapture();
+  wireSettings();
+  await listen("engine://focus", (e) => onFocus(e.payload));
+  await listen("engine://settings", (e) => onSettings(e.payload));
   await listen("engine://notification", (e) => onNotification(e.payload));
   await listen("engine://fatal", (e) => onFatal(e.payload));
   await listen("engine://profiles", (e) => onProfiles(e.payload));

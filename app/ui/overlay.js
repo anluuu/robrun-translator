@@ -12,6 +12,7 @@ listen("overlay://view", ({ payload: view }) => {
     return;
   }
   pill.className = "pill " + view.kind;
-  text.textContent = view.text;
+  // "● gravando…": the pill's own red dot already says it.
+  text.textContent = view.text.replace(/^● /, "");
   profile.textContent = view.profile;
 });
