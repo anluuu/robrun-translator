@@ -9,6 +9,7 @@ pub mod espeak;
 pub mod focus;
 pub mod glossary;
 pub mod keys;
+pub mod mixer;
 pub mod output;
 pub mod paths;
 pub mod pipeline;
