@@ -50,4 +50,11 @@ impl DataDir {
     pub fn profiles_file(&self) -> PathBuf {
         self.root.join("profiles.toml")
     }
+    pub fn sounds_file(&self) -> PathBuf {
+        self.root.join("sounds.toml")
+    }
+    /// Copies of the soundboard's files (the user's originals may move).
+    pub fn sounds_dir(&self) -> PathBuf {
+        self.root.join("sounds")
+    }
 }

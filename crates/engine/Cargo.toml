@@ -17,6 +17,7 @@ windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_Input
 cpal = "0.18.2"
 rubato = "5.1.0"
 ringbuf = "0.6.0"
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "wav", "ogg", "vorbis", "pcm"] }
 
 [dev-dependencies]
 tempfile = "3"

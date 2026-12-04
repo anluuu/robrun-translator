@@ -20,6 +20,7 @@ pub mod recorder;
 pub mod resample;
 pub mod runtime;
 pub mod settings;
+pub mod sounds;
 pub mod text;
 pub mod tts;
 pub mod voices;
