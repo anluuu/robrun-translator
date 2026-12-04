@@ -10,6 +10,7 @@ use crate::EngineError;
 use crate::asr::ASR_RATE;
 use crate::audio_types::Audio;
 use crate::devices::{StreamGuard, find_device, hold_stream, stream_error_is_fatal};
+use crate::live::LiveChain;
 use crate::resample::resample;
 
 /// Who a take belongs to. Takes never mix: the talk key's audio goes to the game, a voice
@@ -128,8 +129,24 @@ fn lock(buf: &Mutex<RecordBuffer>) -> MutexGuard<'_, RecordBuffer> {
     buf.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+type LiveSlot = Arc<Mutex<Option<LiveChain>>>;
+
+/// Feeds the live chain, if any, and drops it once its fade-out ended. Never waits: if the key
+/// thread holds the slot this instant, the block is skipped.
+fn feed_live(slot: &Mutex<Option<LiveChain>>, mono: &[f32]) {
+    let Ok(mut live) = slot.try_lock() else { return };
+    if let Some(chain) = live.as_mut() {
+        chain.feed(mono);
+        if chain.finished() {
+            *live = None;
+        }
+    }
+}
+
 pub struct Recorder {
     buf: Arc<Mutex<RecordBuffer>>,
+    live: LiveSlot,
+    rate: u32,
     _stream: StreamGuard,
 }
 
@@ -137,23 +154,44 @@ impl Recorder {
     /// Opens `device` (an exact name from `devices::resolve_device`) and keeps it open.
     pub fn open(device: &str, max_s: f32) -> Result<Recorder, EngineError> {
         let name = device.to_string();
-        let (stream, buf) = hold_stream(move || {
+        let live: LiveSlot = Arc::new(Mutex::new(None));
+        let slot = live.clone();
+        let (stream, (buf, rate)) = hold_stream(move || {
             let device = find_device(&name, false)?;
             let config = device
                 .default_input_config()
                 .map_err(|e| EngineError::Device(format!("microfone {name}: {e}")))?;
-            let buf = Arc::new(Mutex::new(RecordBuffer::new(config.sample_rate(), max_s)));
+            let rate = config.sample_rate();
+            let buf = Arc::new(Mutex::new(RecordBuffer::new(rate, max_s)));
             let channels = config.channels() as usize;
+            let cfg = config.config();
             let stream = match config.sample_format() {
-                SampleFormat::F32 => input_stream::<f32>(&device, &config.config(), channels, buf.clone()),
-                SampleFormat::I16 => input_stream::<i16>(&device, &config.config(), channels, buf.clone()),
-                SampleFormat::I32 => input_stream::<i32>(&device, &config.config(), channels, buf.clone()),
+                SampleFormat::F32 => input_stream::<f32>(&device, &cfg, channels, buf.clone(), slot),
+                SampleFormat::I16 => input_stream::<i16>(&device, &cfg, channels, buf.clone(), slot),
+                SampleFormat::I32 => input_stream::<i32>(&device, &cfg, channels, buf.clone(), slot),
                 other => return Err(EngineError::Device(format!("microfone {name}: formato {other} não suportado"))),
             }
             .map_err(|e| EngineError::Device(format!("microfone {name}: {e}")))?;
-            Ok((stream, buf))
+            Ok((stream, (buf, rate)))
         })?;
-        Ok(Recorder { buf, _stream: stream })
+        Ok(Recorder { buf, live, rate, _stream: stream })
+    }
+
+    /// The mic's sample rate (what a `LiveChain` takes in).
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// Starts (Some) or cuts (None) live voice. Prefer `release_live` to end it with a fade.
+    pub fn set_live(&self, chain: Option<LiveChain>) {
+        *self.live.lock().unwrap_or_else(|e| e.into_inner()) = chain;
+    }
+
+    /// Fades live voice out; the chain is dropped once silent.
+    pub fn release_live(&self) {
+        if let Some(chain) = self.live.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            chain.release();
+        }
     }
 
     /// False if another owner is recording (see `RecordBuffer::start_for`).
@@ -190,19 +228,25 @@ fn input_stream<T>(
     config: &cpal::StreamConfig,
     channels: usize,
     buf: Arc<Mutex<RecordBuffer>>,
+    live: LiveSlot,
 ) -> Result<cpal::Stream, cpal::Error>
 where
     T: SizedSample,
     f32: FromSample<T>,
 {
     let mut scratch: Vec<f32> = Vec::new();
+    let mut mono: Vec<f32> = Vec::new();
     let on_error = buf.clone();
+    let channels = channels.max(1);
     device.build_input_stream::<T, _, _>(
         *config,
         move |data: &[T], _| {
             scratch.clear();
             scratch.extend(data.iter().map(|&s| s.to_sample::<f32>()));
             lock(&buf).push(&scratch, channels);
+            mono.clear();
+            mono.extend(scratch.chunks_exact(channels).map(|f| f.iter().sum::<f32>() / channels as f32));
+            feed_live(&live, &mono);
         },
         move |e| {
             if stream_error_is_fatal(e.kind()) {
@@ -303,6 +347,24 @@ mod tests {
         b.push(&[0.3; 1], 1);
         let talk = b.request_stop_for(TakeOwner::TalkKey).unwrap();
         assert_eq!(finished(&mut b, talk).unwrap().unwrap().samples.len(), 4);
+    }
+
+    #[test]
+    fn live_slot_feeds_until_the_fade_ends_then_empties() {
+        use crate::ProfileBook;
+        use crate::live::LiveChain;
+        use crate::mixer::LiveRing;
+        let (prod, _cons) = LiveRing::new(48_000);
+        let michael = ProfileBook::defaults().profiles.remove(0);
+        let slot = Mutex::new(Some(LiveChain::new(48_000, 48_000, &michael, Arc::new(Mutex::new(prod)), None)));
+        feed_live(&slot, &[0.5; 480]);
+        assert!(slot.lock().unwrap().is_some());
+        slot.lock().unwrap().as_mut().unwrap().release();
+        for _ in 0..4 {
+            feed_live(&slot, &[0.5; 480]);
+        }
+        assert!(slot.lock().unwrap().is_none(), "a finished chain must be dropped");
+        feed_live(&slot, &[0.5; 480]); // nothing to feed: no panic
     }
 
     #[test]

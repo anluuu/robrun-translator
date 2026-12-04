@@ -186,6 +186,12 @@ impl LiveConsumer {
         }
         n
     }
+
+    /// Everything queued, ignoring the priming threshold.
+    #[cfg(test)]
+    pub(crate) fn drain_into(&mut self, out: &mut Vec<f32>) {
+        out.extend(self.cons.pop_iter());
+    }
 }
 
 #[cfg(test)]
