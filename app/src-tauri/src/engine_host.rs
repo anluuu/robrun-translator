@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use rrt_engine::asr::Asr;
 use rrt_engine::devices::{default_device_names, list_devices, resolve_all};
-use rrt_engine::focus::FocusWatcher;
-use rrt_engine::keys::{Action, Key, KeyEvent, KeyPoller, TalkEvent, TapKeys, action_for};
+use rrt_engine::focus::{FocusRule, FocusWatcher};
+use rrt_engine::keys::{Action, Key, KeyEvent, KeyPoller, SharedKey, TalkEvent, TapKeys, action_for};
 use rrt_engine::live::{LiveChain, LiveSink};
 use rrt_engine::output::{MixPlayer, MixerOutput, OutputSide, Route, SoundState};
 use rrt_engine::pipeline::{Input, Notification, Pipeline, PipelineConfig};
@@ -46,8 +46,10 @@ struct EngineParts {
     notify: Notify,
     /// Keys the soundboard must not take (talk, profile), with what they do.
     reserved: Vec<(Key, &'static str)>,
-    profile_key: Key,
-    summon_key: Key,
+    talk_key: SharedKey,
+    profile_key: SharedKey,
+    summon_key: SharedKey,
+    focus_rule: Arc<FocusRule>,
     /// What the key thread watches besides T; follows the soundboard.
     taps: TapKeys,
     _keys: KeyPoller,
@@ -231,7 +233,7 @@ impl AppState {
             let _ = app.emit("engine://notification", Notification::Warning { message });
         }
         if let Some(engine) = self.engine.get() {
-            engine.taps.set(watched_taps(engine.profile_key, engine.summon_key, &sounds.board));
+            engine.taps.set(watched_taps(engine.profile_key.get(), engine.summon_key.get(), &sounds.board));
         }
         let board = sounds.board.clone();
         let _ = app.emit("engine://sounds", &board);
@@ -495,14 +497,14 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     let live = LiveOutputs { cable: cable_out.live_sink(), cable_rate: cable_out.rate(), monitor };
 
     let parse = |value: &str| Key::parse(value).ok_or_else(|| EngineError::Settings(format!("tecla inválida: {value}")));
-    let talk_key = parse(&settings.talk_key)?;
-    let profile_key = parse(&settings.profile_key)?;
-    let summon_key = parse(&settings.summon_key)?;
+    let talk_key = SharedKey::new(parse(&settings.talk_key)?);
+    let profile_key = SharedKey::new(parse(&settings.profile_key)?);
+    let summon_key = SharedKey::new(parse(&settings.summon_key)?);
     let reserved = settings.reserved_keys();
     let sound_warnings = state.load_sounds(&player, &reserved);
-    let taps = TapKeys::new(watched_taps(profile_key, summon_key, &state.sounds().board));
-    let only_when_focused = settings.only_when_game_focused;
-    let mut focus = FocusWatcher::new(&settings.game_process);
+    let taps = TapKeys::new(watched_taps(profile_key.get(), summon_key.get(), &state.sounds().board));
+    let focus_rule = Arc::new(FocusRule::new(settings.only_when_game_focused, &settings.game_process));
+    let mut focus = FocusWatcher::new(focus_rule.clone());
 
     // Taps (profile, sounds, stop) run on their own thread: they take the soundboard and
     // profile locks, and the key thread must never wait, or a T release (ending live voice on
@@ -510,15 +512,16 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     let (tap_tx, tap_rx) = std::sync::mpsc::channel::<Key>();
     {
         let (notify, player, app, state) = (notify.clone(), player.clone(), app.clone(), state.clone());
+        let (profile_key, summon_key) = (profile_key.clone(), summon_key.clone());
         std::thread::Builder::new()
             .name("key-taps".into())
             .spawn(move || {
                 for key in tap_rx {
-                    if key == summon_key {
+                    if key == summon_key.get() {
                         summon_main(&app, &state);
                         continue;
                     }
-                    let action = action_for(key, profile_key, &state.sounds().board);
+                    let action = action_for(key, profile_key.get(), &state.sounds().board);
                     match action {
                         Some(Action::Profile) => {
                             let _ = state.change_profiles(&app, |book| {
@@ -543,9 +546,9 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
         let (recorder, pipeline, notify) = (recorder.clone(), pipeline.clone(), notify.clone());
         let state = state.clone();
         KeyPoller::spawn(
-            talk_key,
+            talk_key.clone(),
             taps.clone(),
-            move || !only_when_focused || focus.game_focused(),
+            move || { let fg = focus.foreground(); focus.rule().allows(fg) },
             move |event| match event {
                 KeyEvent::Talk(TalkEvent::Pressed) => {
                     state.talk_held.store(true, Ordering::SeqCst);
@@ -584,5 +587,5 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     for message in headset_problem.into_iter().chain(monitor_problem).chain(sound_warnings) {
         notify(Notification::Warning { message });
     }
-    Ok(EngineParts { pipeline, recorder, player, notify, reserved, profile_key, summon_key, taps, _keys: keys })
+    Ok(EngineParts { pipeline, recorder, player, notify, reserved, talk_key, profile_key, summon_key, focus_rule, taps, _keys: keys })
 }
