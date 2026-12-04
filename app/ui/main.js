@@ -20,9 +20,15 @@ const EFFECTS = [
 ];
 const NEW_EFFECT_INTENSITY = 0.7;
 
+const MAX_SOUNDS = 9;
+
 let book = null; // ProfileBook from the engine
 let editing = null; // { index: number | null, draft: Profile } while the drawer is open
 let voices = [];
+let sounds = []; // SoundEntry list from the engine
+let translationOn = true;
+let playing = null; // { name, progress } while a sound plays
+let previewing = null; // name of a sound clicked in the window (headset only)
 
 // ---------- window size ----------
 
@@ -38,8 +44,10 @@ async function resize(height) {
 }
 
 function homeHeight() {
-  const rows = book ? Math.ceil(book.profiles.length / 4) : 1;
-  return 250 + rows * 55;
+  const profileRows = book ? Math.ceil(book.profiles.length / 4) : 1;
+  const tiles = sounds.length + (sounds.length < MAX_SOUNDS ? 1 : 0);
+  const soundRows = Math.max(1, Math.ceil(tiles / 3));
+  return 345 + profileRows * 55 + soundRows * 94;
 }
 
 // ---------- state bar and messages ----------
@@ -61,6 +69,10 @@ function onNotification(n) {
       break;
     case "Recording":
       setState("gravando…", "busy");
+      $("warn").hidden = true;
+      break;
+    case "Live":
+      setState("ao vivo · sua voz com efeitos", "busy");
       $("warn").hidden = true;
       break;
     case "Translating":
@@ -130,6 +142,138 @@ function onProfiles(newBook) {
   book = newBook;
   renderProfiles();
   if (!editing) resize(homeHeight());
+}
+
+// ---------- translation toggle ----------
+
+function renderTranslation() {
+  const card = $("translation");
+  card.classList.toggle("on", translationOn);
+  card.setAttribute("aria-checked", String(translationOn));
+  $("translation-sub").textContent = translationOn
+    ? "ligada: você fala português, o time ouve inglês"
+    : "desligada = sua voz com efeitos";
+}
+
+function wireTranslation() {
+  $("translation").addEventListener("click", async () => {
+    try {
+      translationOn = await call("set_translation", { on: !translationOn });
+      renderTranslation();
+    } catch {
+      // message already shown
+    }
+  });
+}
+
+// ---------- soundboard ----------
+
+function renderSounds() {
+  const grid = $("sounds");
+  grid.replaceChildren();
+  sounds.forEach((s, i) => {
+    const tile = document.createElement("div");
+    tile.className = "s";
+    tile.dataset.name = s.name;
+    tile.title = s.name + " · clique para ouvir no fone";
+    const key = document.createElement("span");
+    key.className = "key";
+    key.textContent = s.key;
+    const x = document.createElement("span");
+    x.className = "x";
+    x.textContent = "✕";
+    x.title = "remover";
+    x.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      sounds = await call("remove_sound", { index: i }).catch(() => sounds);
+      onSounds(sounds);
+    });
+    const emoji = document.createElement("div");
+    emoji.className = "e";
+    emoji.textContent = s.emoji;
+    const name = document.createElement("div");
+    name.className = "n";
+    name.textContent = s.name;
+    const progress = document.createElement("div");
+    progress.className = "progress";
+    progress.append(document.createElement("i"));
+    tile.append(x, key, emoji, name, progress);
+    tile.addEventListener("click", () => {
+      previewing = s.name;
+      call("preview_sound", { index: i }).catch(() => {});
+    });
+    grid.append(tile);
+  });
+  if (sounds.length < MAX_SOUNDS) {
+    const add = document.createElement("div");
+    add.className = "s add";
+    add.innerHTML = '<div class="e">＋</div><div class="n">arrastar um .mp3</div>';
+    add.addEventListener("click", () => showWarn("Arraste um arquivo .mp3, .wav ou .ogg para esta janela."));
+    grid.append(add);
+  }
+  renderPlaying();
+}
+
+function renderPlaying() {
+  for (const tile of $("sounds").querySelectorAll(".s[data-name]")) {
+    const on = playing !== null && tile.dataset.name === playing.name;
+    tile.classList.toggle("playing", on);
+    tile.querySelector(".progress i").style.width = on ? Math.round(playing.progress * 100) + "%" : "0";
+  }
+  $("playing").textContent = playing
+    ? "tocando: " + playing.name + (previewing === playing.name ? " · só no seu fone" : " · também no seu fone")
+    : "—";
+}
+
+function onSound(state) {
+  if (state.playing === null) {
+    playing = null;
+    previewing = null;
+  } else {
+    if (playing === null || playing.name !== state.playing) {
+      // A sound started by a key in the game is not a preview.
+      if (previewing !== state.playing) previewing = null;
+    }
+    playing = { name: state.playing, progress: state.progress };
+  }
+  renderPlaying();
+}
+
+function onSounds(list) {
+  sounds = list;
+  renderSounds();
+  if (!editing) resize(homeHeight());
+}
+
+async function addFiles(paths) {
+  for (const path of paths) {
+    try {
+      onSounds(await call("add_sound", { path }));
+    } catch {
+      // message already shown
+    }
+  }
+}
+
+function wireSounds() {
+  $("stop").addEventListener("click", () => call("stop_sound").catch(() => {}));
+  const webview = window.__TAURI__.webview;
+  if (!webview) return;
+  webview.getCurrentWebview().onDragDropEvent((e) => {
+    const grid = $("sounds");
+    switch (e.payload.type) {
+      case "enter":
+      case "over":
+        grid.classList.add("dragging");
+        break;
+      case "drop":
+        grid.classList.remove("dragging");
+        if (!editing) addFiles(e.payload.paths);
+        break;
+      default:
+        grid.classList.remove("dragging");
+    }
+  });
 }
 
 // ---------- drawer ----------
@@ -310,9 +454,16 @@ function wireDrawer() {
 
 (async () => {
   wireDrawer();
+  wireTranslation();
+  wireSounds();
   await listen("engine://notification", (e) => onNotification(e.payload));
   await listen("engine://fatal", (e) => onFatal(e.payload));
   await listen("engine://profiles", (e) => onProfiles(e.payload));
+  await listen("engine://sounds", (e) => onSounds(e.payload));
+  await listen("engine://sound", (e) => onSound(e.payload));
+  translationOn = await invoke("get_translation");
+  renderTranslation();
+  onSounds(await invoke("get_sounds"));
   onProfiles(await invoke("get_profiles"));
   await invoke("ui_ready");
 })();

@@ -10,9 +10,19 @@
   <div class="bar"><span id="dot" class="dot loading"></span><span id="state">carregando modelos…</span></div>
 
   <main id="home">
+    <div id="translation" class="card row toggle" role="switch" aria-checked="true">
+      <span class="sw"></span>
+      <div class="grow">Tradução PT→EN<br><span id="translation-sub" class="muted small"></span></div>
+      <span class="key">T</span>
+    </div>
     <section>
       <div class="title">Perfil <span class="key">F6</span><span class="grow"></span><a id="edit" class="link">✎ ajustar efeitos</a></div>
       <div id="profiles" class="profiles"></div>
+    </section>
+    <section>
+      <div class="title">Soundboard</div>
+      <div id="sounds" class="sounds"></div>
+      <div class="stop"><span id="playing" class="muted">—</span><button id="stop">■ Parar <span class="key">Num0</span></button></div>
     </section>
     <div class="card">
       <div class="title" id="last-title">Último envio</div>
