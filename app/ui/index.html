@@ -2,18 +2,49 @@
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tradutor Rob Run</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <div class="bar"><span id="dot" class="dot loading"></span><span id="state">carregando modelos…</span></div>
-  <main>
-    <div id="fatal" class="fatal" hidden></div>
-    <div class="line"><span class="label">enviei:</span> <span id="sent" class="sent">—</span></div>
-    <div class="line"><span class="label">latência:</span> <span id="latency">—</span></div>
-    <div id="warn" class="warn" hidden></div>
+
+  <main id="home">
+    <section>
+      <div class="title">Perfil <span class="key">F6</span><span class="grow"></span><a id="edit" class="link">✎ ajustar efeitos</a></div>
+      <div id="profiles" class="profiles"></div>
+    </section>
+    <div class="card">
+      <div class="title" id="last-title">Último envio</div>
+      <div id="sent" class="last">—</div>
+    </div>
   </main>
-  <footer>segure <span class="key">T</span> no Rob Run</footer>
+
+  <main id="drawer" hidden>
+    <div class="drawer-head"><a id="back" class="link">← voltar</a><span class="grow"></span><span id="drawer-title"></span></div>
+    <div class="card row">
+      <input id="emoji" class="emoji" maxlength="4" aria-label="emoji">
+      <input id="name" class="grow" maxlength="20" aria-label="nome do perfil">
+    </div>
+    <div class="card">
+      <div class="title">Voz em inglês</div>
+      <div class="slider"><span>Voz</span><select id="voice" class="grow"></select><button id="listen">▶ Ouvir</button></div>
+      <div class="slider"><span>Velocidade</span><input id="speed" type="range" min="0.5" max="2" step="0.05"><span id="speed-v" class="value"></span></div>
+    </div>
+    <div class="card">
+      <div class="title">Efeitos</div>
+      <div class="slider"><span>Tom</span><input id="pitch" type="range" min="-12" max="12" step="1"><span id="pitch-v" class="value"></span></div>
+      <div id="fx" class="fx"></div>
+      <div id="fx-sliders"></div>
+    </div>
+    <div class="row between"><button id="test">🎤 Testar com minha voz</button><button id="save" class="accent">Salvar</button></div>
+    <div class="row between"><button id="new">＋ novo perfil</button><button id="delete">Excluir</button></div>
+    <div class="muted small">Testar e Ouvir tocam só no seu fone, nunca no jogo.</div>
+  </main>
+
+  <div id="warn" class="warn" hidden></div>
+  <div id="fatal" class="fatal" hidden></div>
+  <footer>segure <span class="key">T</span> no Rob Run · <span class="key">F6</span> troca o perfil</footer>
   <script src="main.js"></script>
 </body>
 </html>
