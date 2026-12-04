@@ -26,9 +26,14 @@ let book = null; // ProfileBook from the engine
 let editing = null; // { index: number | null, draft: Profile } while the drawer is open
 let voices = [];
 let sounds = []; // SoundEntry list from the engine
+let stopKey = ""; // the key that stops a sound ("" = none)
 let translationOn = true;
 let playing = null; // { name, progress } while a sound plays
 let previewing = null; // name of a sound clicked in the window (headset only)
+// Waiting for a key press: { file } for a sound, { file: null } for "Parar". `message` is
+// what the line under the grid says (the prompt, or why the last key was refused).
+let capturing = null;
+let captureQueue = []; // files of sounds just added, still waiting for a key
 
 // ---------- window size ----------
 
@@ -176,17 +181,14 @@ function renderSounds() {
     tile.className = "s";
     tile.dataset.name = s.name;
     tile.title = s.name + " · clique para ouvir no fone";
-    const key = document.createElement("span");
-    key.className = "key";
-    key.textContent = s.key;
+    const key = keyBadge(s.key, s.file);
     const x = document.createElement("span");
     x.className = "x";
     x.textContent = "✕";
     x.title = "remover";
     x.addEventListener("click", async (e) => {
       e.stopPropagation();
-      sounds = await call("remove_sound", { index: i }).catch(() => sounds);
-      onSounds(sounds);
+      onSounds(await call("remove_sound", { index: i }).catch(() => ({ sounds, stop_key: stopKey })));
     });
     const emoji = document.createElement("div");
     emoji.className = "e";
@@ -211,7 +213,24 @@ function renderSounds() {
     add.addEventListener("click", () => showWarn("Arraste um arquivo .mp3, .wav ou .ogg para esta janela."));
     grid.append(add);
   }
+  $("stop").querySelector(".key")?.remove();
+  $("stop").append(keyBadge(stopKey, null));
   renderPlaying();
+}
+
+// The key a sound (file) or "Parar" (null) answers to; a click picks another one.
+function keyBadge(name, file) {
+  const key = document.createElement("span");
+  const listening = capturing !== null && capturing.file === file;
+  key.className = "key pick" + (name ? "" : " none") + (listening ? " listening" : "");
+  key.textContent = listening ? "aperte…" : name || "＋ tecla";
+  key.title = name ? "clique para trocar a tecla" : "clique para escolher uma tecla";
+  key.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (listening) endCapture(true);
+    else startCapture(file);
+  });
+  return key;
 }
 
 function renderPlaying() {
@@ -220,9 +239,102 @@ function renderPlaying() {
     tile.classList.toggle("playing", on);
     tile.querySelector(".progress i").style.width = on ? Math.round(playing.progress * 100) + "%" : "0";
   }
-  $("playing").textContent = playing
-    ? "tocando: " + playing.name + (previewing === playing.name ? " · só no seu fone" : " · também no seu fone")
-    : "—";
+  const line = $("playing");
+  line.classList.toggle("capture", capturing !== null);
+  if (capturing) {
+    line.textContent = capturing.message;
+    line.title = capturing.message;
+  } else {
+    line.textContent = playing
+      ? "tocando: " + playing.name + (previewing === playing.name ? " · só no seu fone" : " · também no seu fone")
+      : "—";
+    line.title = "";
+  }
+}
+
+// ---------- picking a key ----------
+
+// KeyboardEvent.code -> the engine's key name (letters, top-row digits, F1–F12, numpad).
+function keyName(code) {
+  let m;
+  if ((m = /^Key([A-Z])$/.exec(code))) return m[1];
+  if ((m = /^Digit([0-9])$/.exec(code))) return m[1];
+  if ((m = /^Numpad([0-9])$/.exec(code))) return "Num" + m[1];
+  if (/^F([1-9]|1[0-2])$/.test(code)) return code;
+  return null;
+}
+
+function captureTarget(file) {
+  if (file === null) return "parar o som";
+  const s = sounds.find((s) => s.file === file);
+  return s ? '"' + s.name + '"' : null;
+}
+
+const GAME_HINT = "A tecla também chega ao jogo: escolha uma que você não usa lá (F1–F12 ou um número costumam servir).";
+
+function startCapture(file) {
+  const target = captureTarget(file);
+  if (target === null) return endCapture(false);
+  capturing = { file, message: "Aperte a tecla para " + target + " · Esc cancela · Del limpa" };
+  if ($("warn").hidden) showWarn(GAME_HINT); // never over a warning that matters more
+  renderSounds();
+}
+
+// The next sound just added that still has no key, if any.
+function nextCapture() {
+  while (captureQueue.length > 0) {
+    const file = captureQueue.shift();
+    const s = sounds.find((s) => s.file === file);
+    if (s && !s.key) {
+      startCapture(file);
+      return true;
+    }
+  }
+  return false;
+}
+
+// Done with this key. `stopAll` (Esc) also forgets the other sounds waiting for one.
+function endCapture(stopAll) {
+  capturing = null;
+  if (stopAll) captureQueue = [];
+  if (nextCapture()) return;
+  if ($("warn").textContent === GAME_HINT) $("warn").hidden = true;
+  renderSounds();
+}
+
+async function pickKey(key) {
+  const file = capturing.file;
+  const index = file === null ? null : sounds.findIndex((s) => s.file === file);
+  if (index === -1) return endCapture(false);
+  try {
+    onSounds(await invoke("set_sound_key", { index, key }));
+    endCapture(false);
+  } catch (e) {
+    capturing.message = String(e) + " · aperte outra (Esc cancela)";
+    renderPlaying();
+  }
+}
+
+function wireCapture() {
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (!capturing) return;
+      e.preventDefault(); // F5 must not reload the window, etc.
+      e.stopPropagation();
+      if (e.repeat) return;
+      if (e.code === "Escape") return endCapture(true);
+      if (e.code === "Backspace" || e.code === "Delete") return pickKey("");
+      const key = keyName(e.code);
+      if (key === null) {
+        capturing.message = "Essa tecla não dá: use uma letra, um número, F1–F12 ou o teclado numérico";
+        renderPlaying();
+        return;
+      }
+      pickKey(key);
+    },
+    true,
+  );
 }
 
 function onSound(state) {
@@ -239,20 +351,26 @@ function onSound(state) {
   renderPlaying();
 }
 
-function onSounds(list) {
-  sounds = list;
+function onSounds(board) {
+  sounds = board.sounds;
+  stopKey = board.stop_key;
+  if (capturing && captureTarget(capturing.file) === null) capturing = null; // its sound was removed
   renderSounds();
   if (!editing) resize(homeHeight());
 }
 
+// Adds each file, then asks for a key for each new sound in turn.
 async function addFiles(paths) {
   for (const path of paths) {
+    const before = new Set(sounds.map((s) => s.file));
     try {
       onSounds(await call("add_sound", { path }));
+      captureQueue.push(...sounds.filter((s) => !before.has(s.file)).map((s) => s.file));
     } catch {
       // message already shown
     }
   }
+  if (!capturing) nextCapture();
 }
 
 function wireSounds() {
@@ -456,6 +574,7 @@ function wireDrawer() {
   wireDrawer();
   wireTranslation();
   wireSounds();
+  wireCapture();
   await listen("engine://notification", (e) => onNotification(e.payload));
   await listen("engine://fatal", (e) => onFatal(e.payload));
   await listen("engine://profiles", (e) => onProfiles(e.payload));

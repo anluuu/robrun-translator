@@ -74,10 +74,17 @@ main { flex: 1; padding: 10px 12px; display: flex; flex-direction: column; gap: 
 .s .progress { position: absolute; left: 8px; right: 8px; bottom: 6px; height: 3px; border-radius: 3px; background: #2d3642; display: none; }
 .s.playing .progress { display: block; }
 .s .progress i { display: block; width: 0; height: 100%; border-radius: 3px; background: var(--acc); }
+.key.pick { cursor: pointer; }
+.key.pick:hover { color: var(--txt); border-color: var(--dim); }
+.key.none { border-style: dashed; color: var(--acc); }
+.key.listening { color: var(--txt); border-color: var(--acc); animation: listening 1s ease-in-out infinite; }
+@keyframes listening { 50% { background: rgba(255, 92, 57, .25); } }
+#playing.capture { color: var(--acc); }
 .s.add { border-style: dashed; background: transparent; color: var(--dim); }
 .sounds.dragging .s.add { border-color: var(--acc); color: var(--txt); }
 .stop { margin-top: 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
 .stop > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stop > button { flex: none; white-space: nowrap; }
 .warn { color: var(--warn); font-size: 12px; padding: 0 12px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fatal { flex: 1; color: var(--err); font-size: 12px; padding: 10px 12px; overflow-y: auto; user-select: text; white-space: pre-wrap; }
 footer { padding: 5px 12px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; }

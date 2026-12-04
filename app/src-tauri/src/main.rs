@@ -21,6 +21,7 @@ fn main() {
             engine_host::get_sounds,
             engine_host::add_sound,
             engine_host::remove_sound,
+            engine_host::set_sound_key,
             engine_host::preview_sound,
             engine_host::stop_sound,
         ])

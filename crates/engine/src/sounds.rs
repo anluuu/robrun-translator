@@ -12,7 +12,7 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
 use crate::EngineError;
-use crate::keys::{Key, SOUND_KEYS};
+use crate::keys::Key;
 use crate::paths::DataDir;
 
 pub const MAX_SOUNDS: usize = 9;
@@ -31,15 +31,36 @@ pub struct SoundEntry {
     pub emoji: String,
     /// File name inside `sounds/`.
     pub file: String,
-    /// `Num1`–`Num9`.
+    /// A name `Key::parse` reads, or empty: no key yet (the window asks for one).
+    #[serde(default)]
     pub key: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SoundBoard {
+    /// Stops the sound that is playing; empty = no key. Comes before `sounds` (TOML tables last).
+    #[serde(default = "default_stop_key")]
+    pub stop_key: String,
     #[serde(default)]
     pub sounds: Vec<SoundEntry>,
+}
+
+fn default_stop_key() -> String {
+    "Num0".into()
+}
+
+impl Default for SoundBoard {
+    fn default() -> Self {
+        SoundBoard { stop_key: default_stop_key(), sounds: Vec::new() }
+    }
+}
+
+/// Which key `SoundBoard::set_key` changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyTarget {
+    Sound(usize),
+    Stop,
 }
 
 /// A decoded sound: mono, loudness-normalized, at most 30 s.
@@ -68,12 +89,17 @@ impl SoundBoard {
             return Err(in_file(format!("no máximo {MAX_SOUNDS} sons")));
         }
         let mut keys = Vec::new();
+        if !board.stop_key.is_empty() {
+            keys.push(Key::parse(&board.stop_key).ok_or_else(|| in_file(format!("stop_key inválida: {}", board.stop_key)))?);
+        }
         for s in &board.sounds {
-            let key = Key::parse(&s.key).ok_or_else(|| in_file(format!("tecla inválida para \"{}\": {}", s.name, s.key)))?;
-            if keys.contains(&key) {
-                return Err(in_file(format!("a tecla {} está em dois sons", s.key)));
+            if !s.key.is_empty() {
+                let key = Key::parse(&s.key).ok_or_else(|| in_file(format!("tecla inválida para \"{}\": {}", s.name, s.key)))?;
+                if keys.contains(&key) {
+                    return Err(in_file(format!("a tecla {} está em dois lugares (sons ou stop_key)", s.key)));
+                }
+                keys.push(key);
             }
-            keys.push(key);
             let plain = Path::new(&s.file).file_name().is_some_and(|n| n == s.file.as_str()) && s.file != "..";
             if !plain {
                 return Err(in_file(format!("arquivo inválido para \"{}\": {}", s.name, s.file)));
@@ -97,30 +123,24 @@ impl SoundBoard {
 
     /// Decodes `source` (a bad file adds nothing), then `add_decoded`. Returns the new index and
     /// a warning if the sound was cut.
-    pub fn add(&mut self, dir: &DataDir, source: &Path, reserved: &[Key]) -> Result<(usize, Option<String>), EngineError> {
-        self.free_key(reserved)?;
+    pub fn add(&mut self, dir: &DataDir, source: &Path) -> Result<(usize, Option<String>), EngineError> {
+        self.check_room()?;
         let (sound, warning) = decode_sound(source)?;
-        Ok((self.add_decoded(dir, source, reserved, &sound)?, warning))
+        Ok((self.add_decoded(dir, source, &sound)?, warning))
     }
 
-    /// The first key in Num1..Num9 not used by another sound nor in `reserved`.
-    fn free_key(&self, reserved: &[Key]) -> Result<String, EngineError> {
+    fn check_room(&self) -> Result<(), EngineError> {
         if self.sounds.len() >= MAX_SOUNDS {
             return Err(EngineError::Audio(format!("já tem {MAX_SOUNDS} sons; remova um antes de adicionar outro")));
         }
-        let used: Vec<Key> = self.sounds.iter().filter_map(|s| Key::parse(&s.key)).collect();
-        SOUND_KEYS
-            .iter()
-            .find(|k| Key::parse(k).is_some_and(|key| !used.contains(&key) && !reserved.contains(&key)))
-            .map(|k| k.to_string())
-            .ok_or_else(|| EngineError::Audio("não sobrou tecla livre de Num1 a Num9".into()))
+        Ok(())
     }
 
     /// Stores an already decoded sound (named after `source`) in `sounds/` as a WAV of what
-    /// plays (mono, at most 30 s), so a huge original costs nothing, and gives it a free key.
-    /// Fast: callers can decode first without holding a lock.
-    pub fn add_decoded(&mut self, dir: &DataDir, source: &Path, reserved: &[Key], sound: &Sound) -> Result<usize, EngineError> {
-        let key = self.free_key(reserved)?;
+    /// plays (mono, at most 30 s), so a huge original costs nothing. It has no key until the
+    /// user picks one (`set_key`). Fast: callers can decode first without holding a lock.
+    pub fn add_decoded(&mut self, dir: &DataDir, source: &Path, sound: &Sound) -> Result<usize, EngineError> {
+        self.check_room()?;
         let folder = dir.sounds_dir();
         let fail = |e: &dyn std::fmt::Display| EngineError::Audio(format!("não consegui guardar \"{}\": {e}", file_label(source)));
         std::fs::create_dir_all(&folder).map_err(|e| fail(&e))?;
@@ -146,9 +166,66 @@ impl SoundBoard {
             name: sound.name.chars().take(NAME_MAX_CHARS).collect(),
             emoji: DEFAULT_EMOJI.into(),
             file,
-            key,
+            key: String::new(),
         });
         Ok(self.sounds.len() - 1)
+    }
+
+    /// Gives `target` the key `name` (stored as `Key::name`), or no key when `name` is empty.
+    /// Refused, changing nothing, when the key is one of `reserved` (key, what it does) or
+    /// belongs to another sound or to stopping.
+    pub fn set_key(&mut self, target: KeyTarget, name: &str, reserved: &[(Key, &str)]) -> Result<(), EngineError> {
+        let refuse = |why: String| Err(EngineError::Settings(why));
+        if let KeyTarget::Sound(i) = target
+            && i >= self.sounds.len()
+        {
+            return refuse("esse som não existe mais".into());
+        }
+        let stored = if name.trim().is_empty() {
+            String::new()
+        } else {
+            let Some(key) = Key::parse(name) else {
+                return refuse(format!("\"{name}\" não serve: use uma letra, um número, F1–F12 ou o teclado numérico"));
+            };
+            if let Some((_, what)) = reserved.iter().find(|(k, _)| *k == key) {
+                return refuse(format!("{} já é a tecla de {what}", key.name()));
+            }
+            if target != KeyTarget::Stop && Key::parse(&self.stop_key) == Some(key) {
+                return refuse(format!("{} já é a tecla de parar o som", key.name()));
+            }
+            if let Some(other) = self.key_for(key).filter(|&i| target != KeyTarget::Sound(i)) {
+                return refuse(format!("{} já é a tecla de \"{}\"", key.name(), self.sounds[other].name));
+            }
+            key.name()
+        };
+        match target {
+            KeyTarget::Sound(i) => self.sounds[i].key = stored,
+            KeyTarget::Stop => self.stop_key = stored,
+        }
+        Ok(())
+    }
+
+    /// The keys to watch: stopping, then each sound that has one.
+    pub fn tap_keys(&self) -> Vec<Key> {
+        std::iter::once(&self.stop_key).chain(self.sounds.iter().map(|s| &s.key)).filter_map(|k| Key::parse(k)).collect()
+    }
+
+    /// Takes away keys that the settings now use for something else (the settings win), with a
+    /// warning for each.
+    pub fn free_reserved(&mut self, reserved: &[(Key, &str)]) -> Vec<String> {
+        let what = |name: &str| Key::parse(name).and_then(|k| reserved.iter().find(|(r, _)| *r == k)).map(|(_, w)| *w);
+        let mut warnings = Vec::new();
+        for s in &mut self.sounds {
+            if let Some(w) = what(&s.key) {
+                warnings.push(format!("O som \"{}\" ficou sem tecla: {} agora é a tecla de {w}.", s.name, s.key));
+                s.key.clear();
+            }
+        }
+        if let Some(w) = what(&self.stop_key) {
+            warnings.push(format!("Parar o som ficou sem tecla: {} agora é a tecla de {w}.", self.stop_key));
+            self.stop_key.clear();
+        }
+        warnings
     }
 
     /// Forgets a sound and deletes its copy.
@@ -332,7 +409,7 @@ mod tests {
             .collect();
         std::fs::write(&path, junk).unwrap();
         let mut board = SoundBoard::default();
-        let e = board.add(&dir, &path, &[]).unwrap_err().to_string();
+        let e = board.add(&dir, &path).unwrap_err().to_string();
         assert!(e.contains("x.mp3"), "{e}");
         assert!(board.sounds.is_empty());
         assert_eq!(files_in(&dir.sounds_dir()), 0);
@@ -341,7 +418,7 @@ mod tests {
     #[test]
     fn missing_file_is_a_clear_error() {
         let (tmp, dir) = data_dir();
-        let e = SoundBoard::default().add(&dir, &tmp.path().join("sumiu.mp3"), &[]).unwrap_err().to_string();
+        let e = SoundBoard::default().add(&dir, &tmp.path().join("sumiu.mp3")).unwrap_err().to_string();
         assert!(e.contains("sumiu.mp3"), "{e}");
     }
 
@@ -357,14 +434,14 @@ mod tests {
     }
 
     #[test]
-    fn add_assigns_first_free_key_and_copies_the_file() {
+    fn add_copies_the_file_and_leaves_the_key_to_the_user() {
         let (tmp, dir) = data_dir();
         let src = tone(tmp.path(), "Buzina do caminhão bem comprida.wav");
         let mut board = SoundBoard::default();
-        assert_eq!(board.add(&dir, &src, &[]).unwrap(), (0, None));
-        assert_eq!(board.add(&dir, &src, &[]).unwrap().0, 1);
-        assert_eq!(board.sounds[0].key, "Num1");
-        assert_eq!(board.sounds[1].key, "Num2");
+        assert_eq!(board.add(&dir, &src).unwrap(), (0, None));
+        assert_eq!(board.add(&dir, &src).unwrap().0, 1);
+        assert_eq!(board.sounds[0].key, "", "no key until the user picks one");
+        assert_eq!(board.sounds[1].key, "");
         assert_eq!(board.sounds[0].name, "Buzina do caminhão b");
         assert_eq!(board.sounds[0].emoji, "🔊");
         assert_ne!(board.sounds[0].file, board.sounds[1].file, "same source twice must not share a copy");
@@ -380,7 +457,7 @@ mod tests {
         let (tmp, dir) = data_dir();
         let src = wav(tmp.path(), "long.wav", 8_000, 2, 8_000 * 35, |i| (i as f32 * 0.05).sin() * 0.3);
         let mut board = SoundBoard::default();
-        let (index, warning) = board.add(&dir, &src, &[]).unwrap();
+        let (index, warning) = board.add(&dir, &src).unwrap();
         assert!(warning.is_some());
         let copy = board.path_of(&dir, index);
         let spec = hound::WavReader::open(&copy).unwrap().spec();
@@ -396,18 +473,80 @@ mod tests {
         let src = tone(tmp.path(), "a.wav");
         let (sound, _) = decode_sound(&src).unwrap();
         let mut board = SoundBoard::default();
-        let index = board.add_decoded(&dir, &src, &[], &sound).unwrap();
-        assert_eq!(board.sounds[index].key, "Num1");
+        let index = board.add_decoded(&dir, &src, &sound).unwrap();
+        assert_eq!(board.sounds[index].key, "");
         assert_eq!(decode_sound(&board.path_of(&dir, index)).unwrap().0.samples.len(), sound.samples.len());
     }
 
-    #[test]
-    fn reserved_keys_are_skipped() {
+    /// Two sounds named "Buzina" and "Grito" with no keys; talk (T) and profile (F6) reserved.
+    fn two_sounds() -> (tempfile::TempDir, DataDir, SoundBoard) {
         let (tmp, dir) = data_dir();
-        let src = tone(tmp.path(), "a.wav");
         let mut board = SoundBoard::default();
-        board.add(&dir, &src, &[Key::parse("Num1").unwrap()]).unwrap();
-        assert_eq!(board.sounds[0].key, "Num2");
+        board.add(&dir, &tone(tmp.path(), "Buzina.wav")).unwrap();
+        board.add(&dir, &tone(tmp.path(), "Grito.wav")).unwrap();
+        (tmp, dir, board)
+    }
+
+    fn reserved() -> Vec<(Key, &'static str)> {
+        vec![(Key::parse("T").unwrap(), "falar"), (Key::parse("F6").unwrap(), "trocar de perfil")]
+    }
+
+    #[test]
+    fn set_key_stores_the_canonical_name_and_empty_clears_it() {
+        let (_tmp, _dir, mut board) = two_sounds();
+        board.set_key(KeyTarget::Sound(0), "f5", &reserved()).unwrap();
+        assert_eq!(board.sounds[0].key, "F5");
+        board.set_key(KeyTarget::Sound(1), "1", &reserved()).unwrap();
+        assert_eq!(board.key_for(Key::parse("1").unwrap()), Some(1));
+        board.set_key(KeyTarget::Sound(0), "", &reserved()).unwrap();
+        assert_eq!(board.sounds[0].key, "");
+        assert_eq!(board.key_for(Key::parse("F5").unwrap()), None);
+        board.set_key(KeyTarget::Stop, "num0", &reserved()).unwrap();
+        assert_eq!(board.stop_key, "Num0");
+        board.set_key(KeyTarget::Stop, "", &reserved()).unwrap();
+        assert_eq!(board.stop_key, "");
+    }
+
+    #[test]
+    fn set_key_refuses_a_key_that_is_taken_and_says_by_what() {
+        let (_tmp, _dir, mut board) = two_sounds();
+        board.set_key(KeyTarget::Sound(0), "1", &reserved()).unwrap();
+        board.set_key(KeyTarget::Stop, "0", &reserved()).unwrap();
+        let refused = |board: &mut SoundBoard, target, key| board.set_key(target, key, &reserved()).unwrap_err().to_string();
+        assert!(refused(&mut board, KeyTarget::Sound(1), "t").contains("falar"));
+        assert!(refused(&mut board, KeyTarget::Sound(1), "F6").contains("trocar de perfil"));
+        assert!(refused(&mut board, KeyTarget::Sound(1), "1").contains("Buzina"));
+        assert!(refused(&mut board, KeyTarget::Sound(1), "0").contains("parar"));
+        assert!(refused(&mut board, KeyTarget::Stop, "1").contains("Buzina"));
+        assert!(refused(&mut board, KeyTarget::Sound(1), "ctrl").contains("ctrl"));
+        assert!(board.set_key(KeyTarget::Sound(7), "2", &reserved()).is_err());
+        assert_eq!(board.sounds[1].key, "", "a refused key changes nothing");
+        board.set_key(KeyTarget::Sound(0), "1", &reserved()).unwrap(); // its own key again is fine
+    }
+
+    #[test]
+    fn tap_keys_are_the_stop_key_and_the_sound_keys() {
+        let (_tmp, _dir, mut board) = two_sounds();
+        board.set_key(KeyTarget::Sound(1), "F5", &reserved()).unwrap();
+        let k = |n: &str| Key::parse(n).unwrap();
+        assert_eq!(board.tap_keys(), vec![k("Num0"), k("F5")]);
+        board.set_key(KeyTarget::Stop, "", &reserved()).unwrap();
+        assert_eq!(board.tap_keys(), vec![k("F5")]);
+    }
+
+    #[test]
+    fn keys_taken_by_the_settings_are_freed_with_a_warning() {
+        let (_tmp, _dir, mut board) = two_sounds();
+        board.set_key(KeyTarget::Sound(0), "1", &reserved()).unwrap();
+        board.set_key(KeyTarget::Stop, "2", &reserved()).unwrap();
+        // The user then makes 1 the talk key and 2 the profile key in settings.toml.
+        let now = vec![(Key::parse("1").unwrap(), "falar"), (Key::parse("2").unwrap(), "trocar de perfil")];
+        let warnings = board.free_reserved(&now);
+        assert_eq!(board.sounds[0].key, "");
+        assert_eq!(board.stop_key, "");
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].contains("Buzina") && warnings[0].contains("falar"), "{}", warnings[0]);
+        assert!(board.free_reserved(&now).is_empty());
     }
 
     #[test]
@@ -416,9 +555,9 @@ mod tests {
         let src = tone(tmp.path(), "a.wav");
         let mut board = SoundBoard::default();
         for _ in 0..9 {
-            board.add(&dir, &src, &[]).unwrap();
+            board.add(&dir, &src).unwrap();
         }
-        let e = board.add(&dir, &src, &[]).unwrap_err().to_string();
+        let e = board.add(&dir, &src).unwrap_err().to_string();
         assert!(e.contains("9"), "{e}");
         assert_eq!(board.sounds.len(), 9);
         assert_eq!(files_in(&dir.sounds_dir()), 9);
@@ -426,40 +565,56 @@ mod tests {
 
     #[test]
     fn remove_deletes_the_copy_and_frees_the_key() {
-        let (tmp, dir) = data_dir();
-        let src = tone(tmp.path(), "a.wav");
-        let mut board = SoundBoard::default();
-        board.add(&dir, &src, &[]).unwrap();
-        board.add(&dir, &src, &[]).unwrap();
+        let (_tmp, dir, mut board) = two_sounds();
+        board.set_key(KeyTarget::Sound(0), "1", &reserved()).unwrap();
+        board.set_key(KeyTarget::Sound(1), "2", &reserved()).unwrap();
         let copy = board.path_of(&dir, 0);
         board.remove(&dir, 0).unwrap();
         assert!(!copy.exists());
         assert_eq!(board.sounds.len(), 1);
-        assert_eq!(board.key_for(Key::parse("Num2").unwrap()), Some(0));
-        assert_eq!(board.key_for(Key::parse("Num1").unwrap()), None);
-        board.add(&dir, &src, &[]).unwrap();
-        assert_eq!(board.sounds[1].key, "Num1");
+        assert_eq!(board.key_for(Key::parse("2").unwrap()), Some(0));
+        assert_eq!(board.key_for(Key::parse("1").unwrap()), None);
+        board.set_key(KeyTarget::Sound(0), "1", &reserved()).unwrap();
         assert!(board.remove(&dir, 5).is_err());
     }
 
     #[test]
     fn missing_sounds_file_is_an_empty_board_and_saves_round_trip() {
-        let (tmp, dir) = data_dir();
+        let (_tmp, dir, mut board) = two_sounds();
         assert_eq!(SoundBoard::load(&dir.sounds_file()).unwrap(), SoundBoard::default());
-        let src = tone(tmp.path(), "a.wav");
-        let mut board = SoundBoard::default();
-        board.add(&dir, &src, &[]).unwrap();
+        assert_eq!(SoundBoard::default().stop_key, "Num0");
+        board.set_key(KeyTarget::Sound(1), "F5", &reserved()).unwrap();
+        board.set_key(KeyTarget::Stop, "0", &reserved()).unwrap();
         board.save(&dir.sounds_file()).unwrap();
         assert_eq!(SoundBoard::load(&dir.sounds_file()).unwrap(), board);
     }
 
     #[test]
+    fn sounds_file_may_leave_keys_out() {
+        let (_tmp, dir) = data_dir();
+        let entry = |name: &str, key: &str| format!("[[sounds]]\nname = \"{name}\"\nemoji = \"🔊\"\nfile = \"{name}.wav\"\n{key}");
+        let text = [entry("a", "key = \"\"\n"), entry("b", "key = \"1\"\n"), entry("c", "")].concat();
+        std::fs::write(dir.sounds_file(), text).unwrap();
+        let board = SoundBoard::load(&dir.sounds_file()).unwrap();
+        assert_eq!(board.stop_key, "Num0");
+        assert_eq!(board.sounds[2].key, "");
+        assert_eq!(board.key_for(Key::parse("1").unwrap()), Some(1));
+    }
+
+    #[test]
     fn bad_sounds_file_is_an_error() {
         let (_tmp, dir) = data_dir();
-        std::fs::write(dir.sounds_file(), "[[sounds]]\nname = \"a\"\nemoji = \"🔊\"\nfile = \"a.wav\"\nkey = \"Ctrl\"\n").unwrap();
-        assert!(SoundBoard::load(&dir.sounds_file()).is_err());
-        std::fs::write(dir.sounds_file(), "[[sounds]]\nname = \"a\"\nemoji = \"🔊\"\nfile = \"../x.wav\"\nkey = \"Num1\"\n").unwrap();
-        assert!(SoundBoard::load(&dir.sounds_file()).is_err(), "a file outside sounds/ must be refused");
+        let entry = |key: &str, file: &str| format!("[[sounds]]\nname = \"a\"\nemoji = \"🔊\"\nfile = \"{file}\"\nkey = \"{key}\"\n");
+        for (text, why) in [
+            (entry("Ctrl", "a.wav"), "a key that does not exist"),
+            (entry("Num1", "../x.wav"), "a file outside sounds/"),
+            (entry("Num0", "a.wav"), "the stop key on a sound"),
+            ([entry("1", "a.wav"), entry("1", "b.wav")].concat(), "one key on two sounds"),
+            (format!("stop_key = \"Ctrl\"\n{}", entry("1", "a.wav")), "a stop key that does not exist"),
+        ] {
+            std::fs::write(dir.sounds_file(), text).unwrap();
+            assert!(SoundBoard::load(&dir.sounds_file()).is_err(), "{why} must be refused");
+        }
     }
 
     /// Needs `test.mp3` and `test.ogg` (2 s, 44.1 kHz) in `%RRT_TEST_SOUND_DIR%`.

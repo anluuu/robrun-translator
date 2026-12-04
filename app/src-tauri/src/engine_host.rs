@@ -9,14 +9,14 @@ use std::time::{Duration, Instant};
 use rrt_engine::asr::Asr;
 use rrt_engine::devices::{default_device_names, list_devices, resolve_all};
 use rrt_engine::focus::FocusWatcher;
-use rrt_engine::keys::{Action, ActionKeys, Key, KeyEvent, KeyPoller, SOUND_KEYS, TalkEvent, action_for};
+use rrt_engine::keys::{Action, Key, KeyEvent, KeyPoller, TalkEvent, TapKeys, action_for};
 use rrt_engine::live::{LiveChain, LiveSink};
 use rrt_engine::output::{MixPlayer, MixerOutput, OutputSide, Route, SoundState};
 use rrt_engine::pipeline::{Input, Notification, Pipeline, PipelineConfig};
 use rrt_engine::profiles::{Profile, ProfileStore};
 use rrt_engine::recorder::{Recorder, TakeOwner};
 use rrt_engine::runtime::prepare_runtime;
-use rrt_engine::sounds::{Sound, SoundBoard, SoundEntry, decode_sound};
+use rrt_engine::sounds::{KeyTarget, Sound, SoundBoard, decode_sound};
 use rrt_engine::tts::{Tts, VoiceSpec};
 use rrt_engine::voices::list_english_voices;
 use rrt_engine::{DataDir, EngineError, Glossary, ProfileBook, Settings};
@@ -44,9 +44,25 @@ struct EngineParts {
     recorder: Arc<Recorder>,
     player: Arc<MixPlayer>,
     notify: Notify,
-    /// Keys a new sound must not take (talk, profile, stop).
-    reserved: Vec<Key>,
+    /// Keys the soundboard must not take (talk, profile), with what they do.
+    reserved: Vec<(Key, &'static str)>,
+    profile_key: Key,
+    /// What the key thread watches besides T; follows the soundboard.
+    taps: TapKeys,
     _keys: KeyPoller,
+}
+
+/// The single-press keys: profile, stop, and every sound that has a key.
+fn watched_taps(profile: Key, board: &SoundBoard) -> Vec<Key> {
+    std::iter::once(profile).chain(board.tap_keys()).collect()
+}
+
+/// A soundboard refusal reads as a sentence of its own in the window.
+fn plain(e: EngineError) -> String {
+    match e {
+        EngineError::Settings(message) => message,
+        e => e.to_string(),
+    }
 }
 
 /// The soundboard list and its decoded audio, by file name.
@@ -125,11 +141,11 @@ impl AppState {
 
     /// Reads `sounds.toml` and decodes every sound. Returns warnings for the window. An invalid
     /// file is set aside as `sounds.toml.bad` (so a later save cannot destroy it) and the
-    /// soundboard starts empty.
-    fn load_sounds(&self, player: &MixPlayer) -> Vec<String> {
+    /// soundboard starts empty. Keys the settings now use for talk/profile are taken away.
+    fn load_sounds(&self, player: &MixPlayer, reserved: &[(Key, &str)]) -> Vec<String> {
         let mut warnings = Vec::new();
         let path = self.dir.sounds_file();
-        let board = match SoundBoard::load(&path) {
+        let mut board = match SoundBoard::load(&path) {
             Ok(board) => board,
             Err(e) => {
                 let bad = path.with_extension("toml.bad");
@@ -138,6 +154,13 @@ impl AppState {
                 SoundBoard::default()
             }
         };
+        let freed = board.free_reserved(reserved);
+        if !freed.is_empty()
+            && let Err(e) = board.save(&path)
+        {
+            warnings.push(format!("não consegui salvar o soundboard: {e}"));
+        }
+        warnings.extend(freed);
         let mut decoded = HashMap::new();
         for (i, entry) in board.sounds.iter().enumerate() {
             match decode_sound(&board.path_of(&self.dir, i)) {
@@ -160,15 +183,19 @@ impl AppState {
         Ok(())
     }
 
-    /// Saves the list (a failure is a warning; the change stays in memory) and tells the window.
-    fn sounds_changed(&self, app: &AppHandle, sounds: &Sounds) -> Vec<SoundEntry> {
+    /// Saves the board (a failure is a warning; the change stays in memory), points the key
+    /// thread at its keys, and tells the window.
+    fn sounds_changed(&self, app: &AppHandle, sounds: &Sounds) -> SoundBoard {
         if let Err(e) = sounds.board.save(&self.dir.sounds_file()) {
             let message = format!("não consegui salvar o soundboard: {e}");
             let _ = app.emit("engine://notification", Notification::Warning { message });
         }
-        let list = sounds.board.sounds.clone();
-        let _ = app.emit("engine://sounds", &list);
-        list
+        if let Some(engine) = self.engine.get() {
+            engine.taps.set(watched_taps(engine.profile_key, &sounds.board));
+        }
+        let board = sounds.board.clone();
+        let _ = app.emit("engine://sounds", &board);
+        board
     }
 }
 
@@ -285,20 +312,21 @@ pub fn set_translation(state: State<'_, Arc<AppState>>, on: bool) -> Result<bool
 }
 
 #[tauri::command]
-pub fn get_sounds(state: State<'_, Arc<AppState>>) -> Vec<SoundEntry> {
-    state.sounds().board.sounds.clone()
+pub fn get_sounds(state: State<'_, Arc<AppState>>) -> SoundBoard {
+    state.sounds().board.clone()
 }
 
 /// A file dropped on the window. Decoding and resampling can take a moment, so this runs off
 /// the UI thread and without holding the soundboard lock (sound keys keep working meanwhile).
+/// The new sound has no key: the window asks for one.
 #[tauri::command]
-pub async fn add_sound(app: AppHandle, state: State<'_, Arc<AppState>>, path: String) -> Result<Vec<SoundEntry>, String> {
+pub async fn add_sound(app: AppHandle, state: State<'_, Arc<AppState>>, path: String) -> Result<SoundBoard, String> {
     let engine = state.engine()?;
     let source = PathBuf::from(&path);
     let (sound, warning) = decode_sound(&source).map_err(|e| e.to_string())?;
     engine.player.prepare_sound(&sound.samples, sound.rate);
     let mut sounds = state.sounds();
-    let index = sounds.board.add_decoded(&state.dir, &source, &engine.reserved, &sound).map_err(|e| e.to_string())?;
+    let index = sounds.board.add_decoded(&state.dir, &source, &sound).map_err(|e| e.to_string())?;
     let file = sounds.board.sounds[index].file.clone();
     sounds.decoded.insert(file, sound);
     if let Some(message) = warning {
@@ -307,8 +335,24 @@ pub async fn add_sound(app: AppHandle, state: State<'_, Arc<AppState>>, path: St
     Ok(state.sounds_changed(&app, &sounds))
 }
 
+/// The key picked in the window for a sound (`index`) or for stopping (`index` null); an empty
+/// `key` clears it. Refused (with the reason) when the key does something else already.
 #[tauri::command]
-pub fn remove_sound(app: AppHandle, state: State<'_, Arc<AppState>>, index: usize) -> Result<Vec<SoundEntry>, String> {
+pub fn set_sound_key(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    index: Option<usize>,
+    key: String,
+) -> Result<SoundBoard, String> {
+    let engine = state.engine()?;
+    let mut sounds = state.sounds();
+    let target = index.map_or(KeyTarget::Stop, KeyTarget::Sound);
+    sounds.board.set_key(target, &key, &engine.reserved).map_err(plain)?;
+    Ok(state.sounds_changed(&app, &sounds))
+}
+
+#[tauri::command]
+pub fn remove_sound(app: AppHandle, state: State<'_, Arc<AppState>>, index: usize) -> Result<SoundBoard, String> {
     let mut sounds = state.sounds();
     let file = sounds.board.sounds.get(index).map(|s| s.file.clone()).ok_or("esse som não existe mais")?;
     sounds.board.remove(&state.dir, index).map_err(|e| e.to_string())?;
@@ -409,16 +453,12 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     };
     let live = LiveOutputs { cable: cable_out.live_sink(), cable_rate: cable_out.rate(), monitor };
 
-    let sound_warnings = state.load_sounds(&player);
-
     let parse = |value: &str| Key::parse(value).ok_or_else(|| EngineError::Settings(format!("tecla inválida: {value}")));
     let talk_key = parse(&settings.talk_key)?;
-    let action_keys = ActionKeys { profile: parse(&settings.profile_key)?, stop_sound: parse(&settings.stop_sound_key)? };
+    let profile_key = parse(&settings.profile_key)?;
     let reserved = settings.reserved_keys();
-    let taps: Vec<Key> = [action_keys.profile, action_keys.stop_sound]
-        .into_iter()
-        .chain(SOUND_KEYS.iter().filter_map(|k| Key::parse(k)).filter(|k| !reserved.contains(k)))
-        .collect();
+    let sound_warnings = state.load_sounds(&player, &reserved);
+    let taps = TapKeys::new(watched_taps(profile_key, &state.sounds().board));
     let only_when_focused = settings.only_when_game_focused;
     let mut focus = FocusWatcher::new(&settings.game_process);
 
@@ -432,7 +472,7 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
             .name("key-taps".into())
             .spawn(move || {
                 for key in tap_rx {
-                    let action = action_for(key, &action_keys, &state.sounds().board);
+                    let action = action_for(key, profile_key, &state.sounds().board);
                     match action {
                         Some(Action::Profile) => {
                             let _ = state.change_profiles(&app, |book| {
@@ -458,7 +498,7 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
         let state = state.clone();
         KeyPoller::spawn(
             talk_key,
-            taps,
+            taps.clone(),
             move || !only_when_focused || focus.game_focused(),
             move |event| match event {
                 KeyEvent::Talk(TalkEvent::Pressed) => {
@@ -498,5 +538,5 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     for message in headset_problem.into_iter().chain(monitor_problem).chain(sound_warnings) {
         notify(Notification::Warning { message });
     }
-    Ok(EngineParts { pipeline, recorder, player, notify, reserved, _keys: keys })
+    Ok(EngineParts { pipeline, recorder, player, notify, reserved, profile_key, taps, _keys: keys })
 }

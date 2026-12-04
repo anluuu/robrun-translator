@@ -1,6 +1,6 @@
 //! Talk key: read-only polling of the key state (never sends or suppresses input).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -12,12 +12,13 @@ const POLL_INTERVAL: Duration = Duration::from_millis(5);
 pub struct Key(pub i32);
 
 impl Key {
-    /// `A`–`Z`, `F1`–`F12`, `Num0`–`Num9` (case-insensitive).
+    /// `A`–`Z`, `0`–`9` (the row above the letters), `F1`–`F12`, `Num0`–`Num9`
+    /// (case-insensitive).
     pub fn parse(name: &str) -> Option<Key> {
         let upper = name.trim().to_ascii_uppercase();
         let b = upper.as_bytes();
-        if b.len() == 1 && b[0].is_ascii_uppercase() {
-            return Some(Key(b[0] as i32)); // VK_A..VK_Z equal ASCII
+        if b.len() == 1 && (b[0].is_ascii_uppercase() || b[0].is_ascii_digit()) {
+            return Some(Key(b[0] as i32)); // VK_A..VK_Z and VK_0..VK_9 equal ASCII
         }
         if let Some(n) = upper.strip_prefix("NUM").and_then(|d| d.parse::<i32>().ok()) {
             return (0..=9).contains(&n).then_some(Key(0x60 + n)); // VK_NUMPAD0..9
@@ -27,10 +28,17 @@ impl Key {
         }
         None
     }
-}
 
-/// The soundboard's keys, in the order sounds get them.
-pub const SOUND_KEYS: [&str; 9] = ["Num1", "Num2", "Num3", "Num4", "Num5", "Num6", "Num7", "Num8", "Num9"];
+    /// The name `parse` reads back: `A`, `7`, `F5`, `Num1`.
+    pub fn name(self) -> String {
+        match self.0 {
+            0x30..=0x39 | 0x41..=0x5A => char::from(self.0 as u8).to_string(),
+            0x60..=0x69 => format!("Num{}", self.0 - 0x60),
+            0x70..=0x7B => format!("F{}", self.0 - 0x70 + 1),
+            other => format!("0x{other:02X}"),
+        }
+    }
+}
 
 /// What a tapped key does (besides the talk key).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,19 +49,43 @@ pub enum Action {
     Sound(usize),
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct ActionKeys {
-    pub profile: Key,
-    pub stop_sound: Key,
-}
-
-pub fn action_for(key: Key, keys: &ActionKeys, board: &crate::sounds::SoundBoard) -> Option<Action> {
-    if key == keys.profile {
+pub fn action_for(key: Key, profile: Key, board: &crate::sounds::SoundBoard) -> Option<Action> {
+    if key == profile {
         Some(Action::Profile)
-    } else if key == keys.stop_sound {
+    } else if Key::parse(&board.stop_key) == Some(key) {
         Some(Action::StopSound)
     } else {
         board.key_for(key).map(Action::Sound)
+    }
+}
+
+/// The single-press keys the poller watches; the app changes them when the soundboard changes.
+#[derive(Debug, Clone, Default)]
+pub struct TapKeys(Arc<Mutex<Vec<Key>>>);
+
+impl TapKeys {
+    pub fn new(keys: Vec<Key>) -> TapKeys {
+        TapKeys(Arc::new(Mutex::new(keys)))
+    }
+
+    pub fn set(&self, keys: Vec<Key>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = keys;
+    }
+
+    pub fn snapshot(&self) -> Vec<Key> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// Makes `detectors` watch exactly `keys`. A kept key keeps its state; a new key starts as
+/// held, so a key that is down when it is added (just pressed to pick it) fires only on the
+/// next press.
+fn sync_detectors(detectors: &mut Vec<(Key, TapDetector)>, keys: &[Key]) {
+    detectors.retain(|(k, _)| keys.contains(k));
+    for &key in keys {
+        if !detectors.iter().any(|(k, _)| *k == key) {
+            detectors.push((key, TapDetector { held: true }));
+        }
     }
 }
 
@@ -140,10 +172,11 @@ pub struct KeyPoller {
 }
 
 impl KeyPoller {
-    /// `allowed` is only called while some watched key is down, at most once per poll.
+    /// `allowed` is only called while some watched key is down, at most once per poll. Changes
+    /// to `taps` apply from the next poll (never waited for: a busy lock skips one check).
     pub fn spawn(
         talk: Key,
-        taps: Vec<Key>,
+        taps: TapKeys,
         mut allowed: impl FnMut() -> bool + Send + 'static,
         mut on_event: impl FnMut(KeyEvent) + Send + 'static,
     ) -> KeyPoller {
@@ -153,9 +186,15 @@ impl KeyPoller {
             .name("keys".into())
             .spawn(move || {
                 let mut controller = TalkController::new();
-                let mut detectors: Vec<(Key, TapDetector)> =
-                    taps.into_iter().map(|k| (k, TapDetector::default())).collect();
+                let mut watched: Vec<Key> = Vec::new();
+                let mut detectors: Vec<(Key, TapDetector)> = Vec::new();
                 while !stop2.load(Ordering::Relaxed) {
+                    if let Ok(keys) = taps.0.try_lock()
+                        && *keys != watched
+                    {
+                        watched.clone_from(&keys);
+                        sync_detectors(&mut detectors, &watched);
+                    }
                     let talk_down = is_key_down(talk);
                     let tap_down: Vec<bool> = detectors.iter().map(|(k, _)| is_key_down(*k)).collect();
                     let ok = (talk_down || tap_down.contains(&true)) && allowed();
@@ -251,6 +290,23 @@ mod tests {
         assert_eq!(Key::parse("Num0"), Some(Key(0x60)));
         assert_eq!(Key::parse("num9"), Some(Key(0x69)));
         assert_eq!(Key::parse("ctrl+t"), None);
+        assert_eq!(Key::parse("F13"), None);
+        assert_eq!(Key::parse(""), None);
+    }
+
+    #[test]
+    fn parses_top_row_digits() {
+        assert_eq!(Key::parse("0"), Some(Key(0x30)));
+        assert_eq!(Key::parse("1"), Some(Key(0x31)));
+        assert_eq!(Key::parse("9"), Some(Key(0x39)));
+        assert_eq!(Key::parse("10"), None);
+    }
+
+    #[test]
+    fn key_names_are_canonical() {
+        for (typed, name) in [("a", "A"), ("7", "7"), ("f5", "F5"), ("num1", "Num1"), ("F12", "F12")] {
+            assert_eq!(Key::parse(typed).unwrap().name(), name, "{typed}");
+        }
     }
 
     fn board(keys: &[&str]) -> crate::sounds::SoundBoard {
@@ -258,37 +314,57 @@ mod tests {
             .iter()
             .map(|k| crate::sounds::SoundEntry { name: k.to_string(), emoji: "🔊".into(), file: format!("{k}.wav"), key: k.to_string() })
             .collect();
-        crate::sounds::SoundBoard { sounds }
+        crate::sounds::SoundBoard { stop_key: "Num0".into(), sounds }
     }
 
-    fn action_keys() -> ActionKeys {
-        ActionKeys { profile: Key::parse("F6").unwrap(), stop_sound: Key::parse("Num0").unwrap() }
+    fn profile_key() -> Key {
+        Key::parse("F6").unwrap()
     }
 
     #[test]
     fn action_for_maps_profile_stop_and_sounds() {
-        let b = board(&["Num1", "Num3"]);
+        let b = board(&["1", "Num3"]);
         let k = |n: &str| Key::parse(n).unwrap();
-        assert_eq!(action_for(k("F6"), &action_keys(), &b), Some(Action::Profile));
-        assert_eq!(action_for(k("Num0"), &action_keys(), &b), Some(Action::StopSound));
-        assert_eq!(action_for(k("Num1"), &action_keys(), &b), Some(Action::Sound(0)));
-        assert_eq!(action_for(k("Num3"), &action_keys(), &b), Some(Action::Sound(1)));
+        assert_eq!(action_for(k("F6"), profile_key(), &b), Some(Action::Profile));
+        assert_eq!(action_for(k("Num0"), profile_key(), &b), Some(Action::StopSound));
+        assert_eq!(action_for(k("1"), profile_key(), &b), Some(Action::Sound(0)));
+        assert_eq!(action_for(k("Num3"), profile_key(), &b), Some(Action::Sound(1)));
     }
 
     #[test]
     fn sound_key_without_a_sound_does_nothing() {
-        let b = board(&["Num1"]);
-        assert_eq!(action_for(Key::parse("Num2").unwrap(), &action_keys(), &b), None);
-        assert_eq!(action_for(Key::parse("A").unwrap(), &action_keys(), &b), None);
+        let b = board(&["Num1", ""]);
+        assert_eq!(action_for(Key::parse("Num2").unwrap(), profile_key(), &b), None);
+        assert_eq!(action_for(Key::parse("A").unwrap(), profile_key(), &b), None);
     }
 
     #[test]
-    fn sound_key_names_are_num1_to_num9() {
-        let names: Vec<Key> = SOUND_KEYS.iter().map(|n| Key::parse(n).unwrap()).collect();
-        assert_eq!(names.len(), 9);
-        assert_eq!(names[0], Key(0x61));
-        assert_eq!(names[8], Key(0x69));
-        assert_eq!(Key::parse("F13"), None);
-        assert_eq!(Key::parse(""), None);
+    fn a_key_added_while_held_does_not_fire_until_pressed_again() {
+        let (a, b) = (Key(0x41), Key(0x42));
+        let mut detectors = vec![(a, TapDetector::default())];
+        sync_detectors(&mut detectors, &[a, b]);
+        let added = &mut detectors.iter_mut().find(|(k, _)| *k == b).unwrap().1;
+        assert!(!added.update(true, true), "down when it was added (just pressed to pick it)");
+        assert!(!added.update(false, true));
+        assert!(added.update(true, true));
+    }
+
+    #[test]
+    fn kept_keys_keep_their_press_and_dropped_keys_go() {
+        let (a, b) = (Key(0x41), Key(0x42));
+        let mut detectors = vec![(a, TapDetector::default()), (b, TapDetector::default())];
+        assert!(detectors[0].1.update(true, true));
+        sync_detectors(&mut detectors, &[a]);
+        assert_eq!(detectors.len(), 1);
+        assert_eq!(detectors[0].0, a);
+        assert!(!detectors[0].1.update(true, true), "same press, no second tap");
+    }
+
+    #[test]
+    fn tap_keys_hand_over_the_new_list() {
+        let taps = TapKeys::new(vec![Key(0x41)]);
+        let shared = taps.clone();
+        shared.set(vec![Key(0x41), Key(0x31)]);
+        assert_eq!(taps.snapshot(), vec![Key(0x41), Key(0x31)]);
     }
 }
