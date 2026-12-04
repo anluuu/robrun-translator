@@ -3,6 +3,7 @@
 pub mod asr;
 pub mod audio_types;
 pub mod devices;
+pub mod effects;
 pub mod error;
 pub mod espeak;
 pub mod focus;
