@@ -184,6 +184,12 @@ pub async fn setup_finish(app: AppHandle, state: State<'_, Arc<AppState>>) -> Re
     apply_settings(&app, &state, settings).map(|_| ())
 }
 
+/// "Fechar" on a PC that cannot run the translator.
+#[tauri::command]
+pub fn setup_quit(app: AppHandle) {
+    app.exit(0);
+}
+
 /// One of the fixed links (VB-Cable site, NVIDIA drivers, Windows sound settings).
 #[tauri::command]
 pub fn open_link(target: LinkTarget) -> Result<(), String> {

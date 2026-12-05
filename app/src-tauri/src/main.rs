@@ -48,6 +48,7 @@ fn main() {
             setup_host::setup_start_engine,
             setup_host::setup_arm_test,
             setup_host::setup_finish,
+            setup_host::setup_quit,
             setup_host::open_link,
         ])
         .on_window_event(engine_host::on_window_event)
