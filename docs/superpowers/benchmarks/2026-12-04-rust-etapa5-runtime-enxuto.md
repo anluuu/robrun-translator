@@ -32,7 +32,7 @@ under the 2000 MB target. Load time is not comparable: the full run went first a
 | cudnn | 10 × `cudnn*64_9.dll` | 1 086 320 736 | sum of the linked files |
 | onnxruntime | 3 DLLs | 336 226 448 | sum of the linked files |
 | cufft | `cufft64_11.dll` | 287 136 768 | linked file |
-| cublas | `cublas64_12.dll` + `cublasLt64_12.dll` | 771 188 224 | dev copy (CUDA 12.9 toolkit); the 12.9.2.10 wheel's own numbers are checked in the end-to-end run |
+| cublas | `cublas64_12.dll` + `cublasLt64_12.dll` | 771 191 808 | the 12.9.2.10 wheel, measured in the end-to-end run (the dev copy was 771 188 224) |
 
 The models are stored as downloaded (whisper 823 369 779, vad 885 098, kokoro 325 532 387, voices 28 214 398).
 A fresh install asks for about 5.4 GB free: everything unpacked, plus the largest wheel while it is unpacked,

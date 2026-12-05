@@ -138,7 +138,7 @@ pub fn items() -> Vec<Item> {
             "20/e2/fc9a0e985249d873150276d5afb02e39a66817fedbf1a385724393e505ed/nvidia_cublas_cu12-12.9.2.10-py3-none-win_amd64.whl",
             553_162_896,
             "623f43027d40d44ceadf0043f002bd25cf353e8f13ce90b9a87057019f560661",
-            771_188_224,
+            771_191_808,
             "nvidia/cublas/bin",
             &CUBLAS,
             &CUBLAS,
