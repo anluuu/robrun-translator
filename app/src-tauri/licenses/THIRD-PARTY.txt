@@ -1,0 +1,34 @@
+Tradutor Rob Run — componentes de terceiros
+============================================
+
+Este programa usa os componentes abaixo. Cada um continua sob a sua própria licença.
+
+Vêm junto com o instalador
+--------------------------
+
+espeak-ng 1.52.0 (espeak-ng.dll e espeak-ng-data)
+  Licença: GNU General Public License, versão 3 (texto completo em espeak-ng-COPYING.txt).
+  Código-fonte: https://github.com/espeak-ng/espeak-ng
+  Usado para transformar o texto em inglês em fonemas antes da voz.
+
+cudart64_12.dll (NVIDIA CUDA Runtime 12)
+  Redistribuído conforme o contrato de licença do CUDA Toolkit da NVIDIA (CUDA EULA,
+  https://docs.nvidia.com/cuda/eula/).
+
+Compilados dentro do programa
+-----------------------------
+
+whisper.cpp — licença MIT. https://github.com/ggml-org/whisper.cpp
+
+Baixados na primeira vez que o programa abre
+--------------------------------------------
+
+Os arquivos abaixo não vêm no instalador: o programa os baixa direto das fontes oficiais e confere
+o SHA-256 de cada um.
+
+Modelo Whisper medium (ggml) e VAD Silero (ggml) — licença MIT, de huggingface.co (ggerganov e ggml-org).
+Kokoro-82M (kokoro-v1.0.onnx e voices-v1.0.bin) — licença Apache-2.0, de
+  github.com/thewh1teagle/kokoro-onnx.
+ONNX Runtime (GPU) — licença MIT, do pacote oficial da Microsoft no PyPI.
+cuDNN, cuBLAS e cuFFT — da NVIDIA, dos pacotes oficiais da NVIDIA no PyPI, sob as licenças da
+  NVIDIA que acompanham esses pacotes.
