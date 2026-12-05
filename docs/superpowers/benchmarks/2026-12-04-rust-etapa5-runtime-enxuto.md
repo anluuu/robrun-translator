@@ -25,6 +25,21 @@ under the 2000 MB target. Load time is not comparable: the full run went first a
 
 **Decision:** the trimmed set is enough; the `nvrtc` item stays out of the manifest.
 
+## Downloaded runtime (end-to-end first run, 2026-12-05)
+
+`fresh-data` is what the first run downloaded from the official sources (cuBLAS from the 12.9.2.10 wheel
+instead of the toolkit copy). `cudart64_12.dll` came from `rust-data\boot`, as the installer puts it next
+to the exe. **Rob Run was open** (GPU at 36 % before the runs), so both rows ran back to back to compare
+the data, not to check the targets: the game alone pushes the medians over 500/550.
+
+| runtime | short | medium | long | load + warm-up | VRAM |
+|---|---|---|---|---|---|
+| downloaded (`fresh-data`) | 504/539 | 585/623 | 755/785 | 5085 ms | +1749 MB |
+| trimmed (`trim-data`), same session | 472/513 | 556/585 | 736/748 | 6878 ms | +2062 MB |
+
+The downloaded set is within 3–7 % of the trimmed one, inside the noise of a session shared with the game.
+A run with the game closed is still owed for the targets row.
+
 ## Unpacked sizes (what each download leaves on disk)
 
 | item | files | bytes | source |
