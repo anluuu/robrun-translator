@@ -18,6 +18,8 @@ cpal = "0.18.2"
 rubato = "5.1.0"
 ringbuf = "0.6.0"
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "wav", "ogg", "vorbis", "pcm"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
