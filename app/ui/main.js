@@ -1201,6 +1201,8 @@ function onTestNotification(n) {
     case "Translating":
       showTest("traduzindo…", "");
       break;
+    // An armed test phrase plays on the headset only, so it comes as Previewing.
+    case "Previewing":
     case "Speaking":
       showTest("saiu no seu fone · " + seconds(n.latency_ms) + " s", n.en);
       break;
