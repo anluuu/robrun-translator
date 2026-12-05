@@ -115,9 +115,11 @@ fn summon_main(app: &AppHandle, state: &AppState) {
 /// A summoned window that loses the focus (a click back in the game) stops being on top, so
 /// it never covers the game.
 pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
-    // Closing the window stops a download (the .part stays, so the next start resumes it).
+    // Closing the window stops a download (the .part stays, so the next start resumes it) and
+    // ends the program: the hidden overlay would otherwise keep it alive, still reading T.
     if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
         window.state::<SetupState>().cancel();
+        window.app_handle().exit(0);
     }
     if window.label() == "main"
         && matches!(event, tauri::WindowEvent::Focused(false))
