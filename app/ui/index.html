@@ -94,11 +94,103 @@
       <label class="field"><span>Sensibilidade a "sem fala"</span><input id="s-nospeech" type="number" min="0.1" max="0.95" step="0.05" data-setting="no_speech_threshold"></label>
       <div class="muted small hint">Mais alto descarta menos coisa como ruído; mais baixo, mais.</div>
     </div>
+    <button id="s-redo">Refazer a configuração inicial</button>
+  </main>
+
+  <main id="setup" hidden>
+    <div class="setup-head">
+      <div id="setup-steps" class="steps"><i></i><i></i><i></i><i></i><i></i></div>
+      <span class="grow"></span><span id="setup-count" class="muted small"></span>
+      <a id="setup-close" class="link" title="Voltar ao início" hidden>✕</a>
+    </div>
+
+    <section data-step="1" class="step" hidden>
+      <h3>Bem-vindo! Vamos checar seu PC</h3>
+      <div id="pc-lines" class="card"></div>
+      <div id="pc-download" class="card dl" hidden>
+        <div class="chk"><span class="ic run">↓</span><div class="grow"><span class="dl-text"></span><div class="prog"><i></i></div><span class="muted small dl-note">continua enquanto você configura</span><button class="dl-retry" hidden>Tentar de novo</button></div></div>
+      </div>
+      <div class="setup-foot"><span></span><button id="pc-close" hidden>Fechar</button><button id="pc-next" class="accent" hidden>Continuar →</button></div>
+    </section>
+
+    <section data-step="2" class="step" hidden>
+      <h3>Instale o VB-Cable</h3>
+      <div class="muted small">É por ele que a sua voz traduzida chega ao jogo.</div>
+      <div class="card"><div class="chk"><span id="cable-ic" class="ic run">…</span><div id="cable-text">Procurando o "CABLE Input"…</div></div></div>
+      <div id="cable-steps" class="card" hidden>
+        <ol>
+          <li>Clique em <b>Abrir site</b> e baixe o "VBCABLE Driver Pack".</li>
+          <li>Extraia o zip e rode <b>VBCABLE_Setup_x64.exe</b> como administrador.</li>
+          <li>Clique em <b>Install Driver</b>.</li>
+          <li>Volte aqui e clique em <b>Conferir de novo</b>.</li>
+        </ol>
+      </div>
+      <div class="setup-foot"><button class="setup-back">← Voltar</button><span class="grow"></span><button id="cable-site" hidden>Abrir site ↗</button><button id="cable-check" class="accent" hidden>Conferir de novo</button><button id="cable-next" class="accent" hidden>Continuar →</button></div>
+    </section>
+
+    <section data-step="3" class="step" hidden>
+      <h3>Seu microfone e seu fone</h3>
+      <div class="card">
+        <div class="muted small">Microfone (onde você fala)</div>
+        <select id="su-mic" class="wide"></select>
+        <div id="su-meter" class="meter"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="muted small">fale algo: a barra deve se mexer</div>
+      </div>
+      <div class="card">
+        <div class="muted small">Fone (onde você ouve a tradução baixinho)</div>
+        <select id="su-headset" class="wide"></select>
+        <div class="slider"><button id="su-beep">▶ Tocar teste</button><input id="su-volume" type="range" min="0" max="100" step="5"><span id="su-volume-v" class="value"></span></div>
+      </div>
+      <div class="card">
+        <div class="muted small">Saída para o jogo</div>
+        <div class="row"><span id="su-cable" class="grow ellipsis"></span><span class="pill">detectado</span></div>
+      </div>
+      <div class="setup-foot"><button class="setup-back">← Voltar</button><button id="su-next" class="accent">Continuar →</button></div>
+    </section>
+
+    <section data-step="4" class="step" hidden>
+      <h3>No Rob Run: Configurações → Áudio</h3>
+      <div class="card">
+        <div class="chk"><span class="ic run">1</span><div>Modo do bate-papo de voz: <b>Sempre ligado</b></div></div>
+        <div class="chk"><span class="ic run">2</span><div>Dispositivo de entrada: <b>CABLE Output</b></div></div>
+        <div class="chk"><span class="ic run">3</span><div>Cancelamento de eco, supressão de ruído e ganho automático: <b>desligados</b></div></div>
+      </div>
+      <div id="default-cable" class="card" hidden>
+        <div class="chk"><span class="ic warn">!</span><div>A saída de som padrão do Windows está no <b>CABLE Input</b>. Assim, o som do PC inteiro vai para o chat do jogo.<div class="gap"><button id="sound-settings">Abrir configurações de som ↗</button></div></div></div>
+      </div>
+      <div class="card small muted">Tecla de falar: <span class="key" data-key="talk_key">T</span> · trocar perfil: <span class="key" data-key="profile_key">F6</span> · chamar esta janela: <span class="key" data-key="summon_key">F7</span> · dá para mudar depois na ⚙</div>
+      <div class="setup-foot"><button class="setup-back">← Voltar</button><button id="game-next" class="accent">Já ajustei →</button></div>
+    </section>
+
+    <section data-step="5" class="step" hidden>
+      <h3>Teste: segure <span class="key" data-key="talk_key">T</span> e fale</h3>
+      <div class="card"><div class="chk"><span id="t-ic" class="ic run">↓</span><div id="t-status"></div></div></div>
+      <div id="t-result" class="card big" hidden>
+        <div id="t-meta" class="muted small"></div>
+        <div id="t-en"></div>
+      </div>
+      <div class="card small muted">Nada vai para o jogo neste teste. Pode falar à vontade.</div>
+      <div class="setup-foot"><button class="setup-back">← Voltar</button><span class="grow"></span><button id="t-again">Testar de novo</button><button id="t-finish" class="accent" disabled>Tudo certo, começar!</button></div>
+    </section>
+
+    <section data-step="repair" class="step" hidden>
+      <h3>Baixando arquivos que faltam</h3>
+      <div class="muted small">Algum arquivo do tradutor sumiu. Ele é baixado de novo e o programa abre sozinho em seguida.</div>
+      <div id="repair-lines" class="card" hidden></div>
+      <div id="repair-dl" class="card dl" hidden>
+        <div class="chk"><span class="ic run">↓</span><div class="grow"><span class="dl-text"></span><div class="prog"><i></i></div><button class="dl-retry" hidden>Tentar de novo</button></div></div>
+      </div>
+      <div class="setup-foot"><span></span><button id="repair-close" hidden>Fechar</button></div>
+    </section>
+
+    <div id="dl-strip" class="dl strip" hidden>
+      <span class="dl-text"></span><div class="prog"><i></i></div><button class="dl-retry" hidden>Tentar de novo</button>
+    </div>
   </main>
 
   <div id="warn" class="warn" hidden></div>
   <div id="fatal" class="fatal" hidden></div>
-  <footer>segure <span class="key" data-key="talk_key">T</span> no Rob Run · <span class="key" data-key="profile_key">F6</span> troca o perfil · <span class="key" data-key="summon_key">F7</span> chama esta janela</footer>
+  <footer id="footer">segure <span class="key" data-key="talk_key">T</span> no Rob Run · <span class="key" data-key="profile_key">F6</span> troca o perfil · <span class="key" data-key="summon_key">F7</span> chama esta janela</footer>
   <script src="main.js"></script>
 </body>
 </html>

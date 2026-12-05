@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use rrt_engine::asr::Asr;
@@ -16,6 +16,7 @@ use rrt_engine::pipeline::{Input, Notification, Pipeline, PipelineConfig, Shared
 use rrt_engine::profiles::{Profile, ProfileStore};
 use rrt_engine::recorder::{Recorder, TakeOwner};
 use rrt_engine::runtime::prepare_runtime;
+use rrt_engine::setup::manifest::{items, missing};
 use rrt_engine::sounds::{KeyTarget, Sound, SoundBoard, decode_sound};
 use rrt_engine::tts::{Tts, VoiceSpec};
 use rrt_engine::voices::list_english_voices;
@@ -25,6 +26,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::audio_swap::{AudioParts, AudioSet, RELEASE_T_TO_SWAP, plan_swap};
 use crate::overlay;
+use crate::setup_flow::{Startup, TalkMode, startup, talk_allowed, talk_mode, tap_allowed};
+use crate::setup_host::SetupState;
 
 /// Extra recording after T is released, so the last word is not cut.
 const RELEASE_TAIL: Duration = Duration::from_millis(200);
@@ -40,6 +43,12 @@ type Notify = Arc<dyn Fn(Notification) + Send + Sync>;
 struct Fatal {
     message: String,
     data_dir: String,
+}
+
+/// `setup://needed`: the first-run screens (or the repair screen) come before the engine.
+#[derive(Clone, Serialize)]
+struct Needed {
+    first_run: bool,
 }
 
 /// What exists once the models are loaded.
@@ -106,6 +115,12 @@ fn summon_main(app: &AppHandle, state: &AppState) {
 /// A summoned window that loses the focus (a click back in the game) stops being on top, so
 /// it never covers the game.
 pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    // Closing the window stops a download (the .part stays, so the next start resumes it) and
+    // ends the program: the hidden overlay would otherwise keep it alive, still reading T.
+    if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+        window.state::<SetupState>().cancel();
+        window.app_handle().exit(0);
+    }
     if window.label() == "main"
         && matches!(event, tauri::WindowEvent::Focused(false))
         && window.state::<Arc<AppState>>().summoned.swap(false, Ordering::SeqCst)
@@ -146,11 +161,18 @@ struct Sounds {
 
 /// Shared by the commands and the engine threads.
 pub struct AppState {
-    dir: DataDir,
+    pub(crate) dir: DataDir,
     profiles: ProfileStore,
     /// `profiles.toml` was unreadable: shown as fatal once the UI is listening.
     load_error: Option<String>,
     engine: OnceLock<EngineParts>,
+    /// The engine start was spawned (at most once per run).
+    engine_spawned: AtomicBool,
+    /// The final test of the first run: T works with this window focused and plays only on
+    /// the headset; soundboard keys are ignored.
+    pub(crate) test_armed: AtomicBool,
+    /// The current hold of T is a final-test phrase (decided at the press).
+    test_hold: AtomicBool,
     /// On at every start, never saved: a friend opening the app always gets the translator.
     translation_on: AtomicBool,
     /// T is down (game focused).
@@ -178,6 +200,9 @@ impl AppState {
             profiles,
             load_error,
             engine: OnceLock::new(),
+            engine_spawned: AtomicBool::new(false),
+            test_armed: AtomicBool::new(false),
+            test_hold: AtomicBool::new(false),
             translation_on: AtomicBool::new(true),
             talk_held: AtomicBool::new(false),
             live_hold: AtomicBool::new(false),
@@ -277,33 +302,51 @@ impl AppState {
     }
 }
 
-static STARTED: Once = Once::new();
+fn fatal(app: &AppHandle, state: &AppState, message: String) {
+    let fatal = Fatal { message, data_dir: state.dir.root.display().to_string() };
+    let _ = app.emit("engine://fatal", fatal);
+}
 
-/// Called by the UI once its listeners are registered, so no early event is lost.
+/// Called by the UI once its listeners are registered, so no early event is lost. Loads the
+/// engine, or first asks for the first-run screens (never finished) or the repair screen
+/// (finished, but a downloaded file is gone).
 #[tauri::command]
 pub fn ui_ready(app: AppHandle, state: State<'_, Arc<AppState>>) {
     let state = state.inner().clone();
-    STARTED.call_once(move || {
-        let fatal = |app: &AppHandle, state: &AppState, message: String| {
-            let fatal = Fatal { message, data_dir: state.dir.root.display().to_string() };
-            let _ = app.emit("engine://fatal", fatal);
-        };
-        if let Some(message) = state.load_error.clone() {
-            fatal(&app, &state, message);
-            return;
+    if let Some(message) = state.load_error.clone() {
+        fatal(&app, &state, message);
+        return;
+    }
+    if state.engine_spawned.load(Ordering::SeqCst) {
+        return;
+    }
+    let settings = match Settings::load(&state.dir.settings_file()) {
+        Ok(settings) => settings,
+        Err(e) => return fatal(&app, &state, e.to_string()),
+    };
+    match startup(settings.setup_done, missing(&state.dir.root, &items()).len()) {
+        Startup::Engine => spawn_engine(&app, &state),
+        mode => {
+            let _ = app.emit("setup://needed", Needed { first_run: mode == Startup::FirstRun });
         }
-        let spawned = std::thread::Builder::new().name("engine-start".into()).spawn(move || {
-            match start(&app, &state) {
-                Ok(parts) => {
-                    let _ = state.engine.set(parts);
-                }
-                Err(e) => fatal(&app, &state, e.to_string()),
-            }
-        });
-        if let Err(e) = spawned {
-            eprintln!("engine thread: {e}");
+    }
+}
+
+/// Loads the models and wires the keys, on a thread of its own; at most once per run.
+pub(crate) fn spawn_engine(app: &AppHandle, state: &Arc<AppState>) {
+    if state.engine_spawned.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let (app, state) = (app.clone(), state.clone());
+    let spawned = std::thread::Builder::new().name("engine-start".into()).spawn(move || match start(&app, &state) {
+        Ok(parts) => {
+            let _ = state.engine.set(parts);
         }
+        Err(e) => fatal(&app, &state, e.to_string()),
     });
+    if let Err(e) = spawned {
+        eprintln!("engine thread: {e}");
+    }
 }
 
 #[tauri::command]
@@ -463,7 +506,15 @@ pub fn stop_sound(state: State<'_, Arc<AppState>>) -> Result<(), String> {
 
 #[tauri::command]
 pub fn get_settings(state: State<'_, Arc<AppState>>) -> Result<Settings, String> {
-    Ok(lock(&state.engine()?.settings).clone())
+    current_settings(&state)
+}
+
+/// What the engine runs with, or `settings.toml` before the engine is loaded (first run).
+pub(crate) fn current_settings(state: &AppState) -> Result<Settings, String> {
+    match state.engine.get() {
+        Some(engine) => Ok(lock(&engine.settings).clone()),
+        None => Settings::load(&state.dir.settings_file()).map_err(plain),
+    }
 }
 
 #[derive(Serialize)]
@@ -485,7 +536,23 @@ pub async fn list_audio_devices() -> AudioDevices {
 /// UI thread: opening devices takes a moment.
 #[tauri::command]
 pub async fn set_settings(app: AppHandle, state: State<'_, Arc<AppState>>, settings: Settings) -> Result<Settings, String> {
-    let engine = state.engine()?;
+    apply_settings(&app, &state, settings)
+}
+
+/// `set_settings`, also used by the first run. Before the engine is spawned there is nothing to
+/// apply: checked and saved only. While it loads, refused (it read the file already).
+pub(crate) fn apply_settings(app: &AppHandle, state: &AppState, settings: Settings) -> Result<Settings, String> {
+    let Some(engine) = state.engine.get() else {
+        if state.engine_spawned.load(Ordering::SeqCst) {
+            return Err(NOT_READY.into());
+        }
+        settings.validate().map_err(plain)?;
+        let board = SoundBoard::load(&state.dir.sounds_file()).unwrap_or_default();
+        settings.check_keys_free(&board).map_err(plain)?;
+        settings.save(&state.dir.settings_file()).map_err(plain)?;
+        let _ = app.emit("engine://settings", &settings);
+        return Ok(settings);
+    };
     let mut current = lock(&engine.settings);
     settings.validate().map_err(plain)?;
     settings.check_keys_free(&state.sounds().board).map_err(plain)?;
@@ -637,9 +704,12 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
         KeyPoller::spawn(
             talk_key.clone(),
             taps.clone(),
-            move || {
-                let fg = focus.foreground();
-                focus.rule().allows(fg)
+            {
+                let state = state.clone();
+                move || {
+                    let fg = focus.foreground();
+                    talk_allowed(focus.rule().allows(fg), fg, state.test_armed.load(Ordering::SeqCst))
+                }
             },
             move |event| match event {
                 KeyEvent::Talk(TalkEvent::Pressed) => {
@@ -651,14 +721,19 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
                     // Set under the audio lock, so a swap that comes after sees T held.
                     state.talk_held.store(true, Ordering::SeqCst);
                     let recorder = &parts.recorder;
-                    if state.translation_on.load(Ordering::SeqCst) {
-                        if recorder.start(TakeOwner::TalkKey) {
-                            notify(Notification::Recording);
+                    let armed = state.test_armed.load(Ordering::SeqCst);
+                    match talk_mode(armed, state.translation_on.load(Ordering::SeqCst)) {
+                        TalkMode::Translate(route) => {
+                            state.test_hold.store(route == Route::HeadsetOnly, Ordering::SeqCst);
+                            if recorder.start(TakeOwner::TalkKey) {
+                                notify(Notification::Recording);
+                            }
                         }
-                    } else {
-                        recorder.set_live(Some(parts.live.chain(recorder.rate(), &state.active_profile())));
-                        state.live_hold.store(true, Ordering::SeqCst);
-                        notify(Notification::Live);
+                        TalkMode::Live => {
+                            recorder.set_live(Some(parts.live.chain(recorder.rate(), &state.active_profile())));
+                            state.live_hold.store(true, Ordering::SeqCst);
+                            notify(Notification::Live);
+                        }
                     }
                 }
                 // Also sent when the game loses focus while T is held.
@@ -674,15 +749,19 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
                         notify(Notification::Ready);
                         return;
                     }
+                    let route = if state.test_hold.swap(false, Ordering::SeqCst) { Route::HeadsetOnly } else { Route::Game };
                     let (pipeline, notify) = (pipeline.clone(), notify.clone());
                     let profile = state.active_profile();
                     recorder.stop_after(TakeOwner::TalkKey, RELEASE_TAIL, move |result| match result {
-                        Ok(audio) => pipeline.submit(Input::Speech(audio), at, profile, Route::Game),
+                        Ok(audio) => pipeline.submit(Input::Speech(audio), at, profile, route),
                         Err(e) => notify(Notification::Error { message: e.to_string() }),
                     });
                 }
                 KeyEvent::Tap(key) => {
-                    let _ = tap_tx.send(key);
+                    // During the final test a sound would reach the game: ignored.
+                    if tap_allowed(state.test_armed.load(Ordering::SeqCst)) {
+                        let _ = tap_tx.send(key);
+                    }
                 }
             },
         )

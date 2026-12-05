@@ -22,6 +22,7 @@ pub mod resample;
 pub mod runtime;
 pub mod screen;
 pub mod settings;
+pub mod setup;
 pub mod sounds;
 pub mod text;
 pub mod tts;

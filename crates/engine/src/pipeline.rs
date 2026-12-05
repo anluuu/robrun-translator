@@ -64,7 +64,7 @@ pub enum Notification {
     Translating,
     Speaking { en: String, latency_ms: u64 },
     /// Playing a preview or test on the headset only (nothing goes to the game).
-    Previewing { en: String },
+    Previewing { en: String, latency_ms: u64 },
     Ignored { reason: DiscardReason, en: Option<String> },
     Error { message: String },
     /// Something degraded but the voice still reaches the game (e.g. the headset is gone).
@@ -241,11 +241,10 @@ impl Worker {
                 let released_at = job.released_at;
                 let route = job.route;
                 Box::new(move || {
+                    let latency_ms = released_at.elapsed().as_millis() as u64;
                     notify(match route {
-                        Route::Game => {
-                            Notification::Speaking { en, latency_ms: released_at.elapsed().as_millis() as u64 }
-                        }
-                        Route::HeadsetOnly => Notification::Previewing { en },
+                        Route::Game => Notification::Speaking { en, latency_ms },
+                        Route::HeadsetOnly => Notification::Previewing { en, latency_ms },
                     });
                 }) as OnceFn
             });
@@ -420,8 +419,19 @@ mod tests {
         r.pipeline.submit(Input::Speech(speech(1.0)), Instant::now(), michael(), Route::HeadsetOnly);
         r.pipeline.wait_idle();
         let notes = r.notes.lock().unwrap();
-        assert!(notes.contains(&Notification::Previewing { en: "Enemy on the left".into() }), "{notes:?}");
+        assert!(notes.iter().any(|n| matches!(n, Notification::Previewing { en, .. } if en == "Enemy on the left")), "{notes:?}");
         assert!(!notes.iter().any(|n| matches!(n, Notification::Speaking { .. })), "{notes:?}");
+    }
+
+    /// The final test of the first run shows how long the phrase took, like a real one.
+    #[test]
+    fn previewing_carries_the_latency_since_release() {
+        let r = rig(&["Enemy on the left"], false);
+        let released = Instant::now() - Duration::from_millis(300);
+        r.pipeline.submit(Input::Speech(speech(1.0)), released, michael(), Route::HeadsetOnly);
+        r.pipeline.wait_idle();
+        let notes = r.notes.lock().unwrap();
+        assert!(notes.iter().any(|n| matches!(n, Notification::Previewing { latency_ms, .. } if *latency_ms >= 300)), "{notes:?}");
     }
 
     #[test]

@@ -46,7 +46,7 @@ const NO_HEADSET = "\u0000nenhum"; // the "nenhum" option of the headset list
 
 // The home screen is showing (not the drawer, not ⚙): it sizes the window to its content.
 function onHome() {
-  return !editing && !settingsOpen;
+  return !editing && !settingsOpen && !setupStep;
 }
 
 // ---------- window size ----------
@@ -82,6 +82,11 @@ function showWarn(message) {
 }
 
 function onNotification(n) {
+  if (n.state === "Ready" && !engineReady) {
+    engineReady = true;
+    if (setupStep === "5") renderTest();
+  }
+  if (setupStep === "5") onTestNotification(n);
   switch (n.state) {
     case "Ready":
       setState("pronto", "ready");
@@ -121,6 +126,7 @@ function onNotification(n) {
 
 function onFatal(f) {
   setState("não deu para iniciar", "error");
+  if (setupStep) leaveSetup();
   $("home").hidden = true;
   $("drawer").hidden = true;
   $("settings").hidden = true;
@@ -908,12 +914,379 @@ function wireSettings() {
   });
 }
 
+// ---------- first run (and the repair screen) ----------
+
+const GIB = 2 ** 30;
+const LEVEL_BARS = 12;
+const SETUP_HEIGHT = 540;
+let setupStep = null; // "1".."5", "repair", or null when the first-run screens are not shown
+let setupRedo = false; // opened from ⚙ with the engine running: ✕ goes back home
+let engineReady = false; // the first "pronto" came
+let engineStarting = false;
+let download = null; // last Progress of the download thread
+let setupDevices = null; // SetupDevices of screen 3
+let cableName = null; // the CABLE output found on screen 2
+let testArmed = false;
+
+const gb = (bytes) => (bytes / GIB).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const seconds = (ms) => (ms / 1000).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Phase is "Downloading" … "Done", or { Failed: message }.
+const phaseOf = (p) => (typeof p.phase === "string" ? p.phase : Object.keys(p.phase)[0]);
+const downloadDone = () => !!download && phaseOf(download) === "Done";
+
+function downloadText(p) {
+  switch (phaseOf(p)) {
+    case "Downloading":
+      return "Baixando… " + gb(p.done) + " de " + gb(p.total) + " GB";
+    case "Verifying":
+      return "Conferindo " + p.label + "…";
+    case "Unpacking":
+      return "Instalando " + p.label + "…";
+    case "Offline":
+      return "Sem internet, tentando de novo…";
+    case "Done":
+      return "✓ Arquivos baixados";
+    case "Failed":
+      return p.phase.Failed;
+  }
+  return "";
+}
+
+function renderDownload() {
+  const p = download;
+  for (const el of document.querySelectorAll(".dl")) {
+    if (!p) continue;
+    const failed = phaseOf(p) === "Failed";
+    el.classList.toggle("failed", failed);
+    // The cards have a ↓ icon of their own; the strip says it in the text.
+    const arrow = el.id === "dl-strip" && phaseOf(p) === "Downloading" ? "↓ " : "";
+    el.querySelector(".dl-text").textContent = arrow + downloadText(p);
+    el.querySelector(".prog i").style.width = (p.total ? (100 * p.done) / p.total : 100) + "%";
+    el.querySelector(".dl-retry").hidden = !failed;
+  }
+  const nothingToDo = !p || (downloadDone() && p.total === 0);
+  $("pc-download").hidden = nothingToDo;
+  $("repair-dl").hidden = !p;
+  $("dl-strip").hidden = !p || downloadDone() || !["2", "3", "4", "5"].includes(setupStep);
+}
+
+function onProgress(p) {
+  const wasDone = downloadDone();
+  download = p;
+  renderDownload();
+  if (downloadDone() && !wasDone) {
+    if (setupStep === "repair") {
+      startEngine();
+      leaveSetup();
+      setState("carregando modelos…", "loading");
+    } else if (setupStep === "5") renderTest();
+  }
+}
+
+function startEngine() {
+  if (engineReady || engineStarting) return;
+  engineStarting = true;
+  invoke("setup_start_engine");
+}
+
+function openSetup(step, redo) {
+  setupRedo = redo;
+  $("home").hidden = true;
+  $("fatal").hidden = true;
+  $("setup").hidden = false;
+  $("gear").hidden = true;
+  $("footer").hidden = true;
+  if (!engineReady) setState(step === "repair" ? "baixando arquivos…" : "configuração inicial", "loading");
+  resize(SETUP_HEIGHT);
+  showStep(step);
+}
+
+// Back home (or to the loading home, after the repair download).
+function leaveSetup() {
+  showStep(null);
+  $("setup").hidden = true;
+  $("gear").hidden = false;
+  $("footer").hidden = false;
+  $("home").hidden = false;
+  resize(homeHeight());
+}
+
+function showStep(step) {
+  if (setupStep === "3" && step !== "3") invoke("setup_meter", { mic: null }).catch(() => {});
+  if (setupStep === "5" && step !== "5") disarmTest();
+  setupStep = step;
+  for (const section of document.querySelectorAll("#setup section")) section.hidden = section.dataset.step !== step;
+  const n = Number(step);
+  $("setup-steps").hidden = !n;
+  $("setup-count").textContent = n ? n + " de 5" : "";
+  [...$("setup-steps").children].forEach((bar, i) => (bar.className = i + 1 < n ? "d" : i + 1 === n ? "c" : ""));
+  $("setup-close").hidden = !setupRedo;
+  renderDownload();
+  if (step === "1") checkPc();
+  if (step === "2") findCable();
+  if (step === "3") loadDevices();
+  if (step === "4") renderGameStep();
+  if (step === "5") enterTest();
+  if (step === "repair") repair();
+}
+
+function checkLines(box, report) {
+  box.replaceChildren();
+  const icons = { Ok: ["ok", "✓"], Warn: ["warn", "!"], Block: ["bad", "✕"] };
+  for (const line of report.lines) {
+    const [cls, mark] = icons[line.level];
+    const row = document.createElement("div");
+    row.className = "chk";
+    const ic = document.createElement("span");
+    ic.className = "ic " + cls;
+    ic.textContent = mark;
+    const text = document.createElement("div");
+    text.textContent = line.text;
+    if (line.link) {
+      const open = document.createElement("button");
+      open.textContent = "Abrir site ↗";
+      open.className = "gap";
+      open.addEventListener("click", () => call("open_link", { target: line.link }).catch(() => {}));
+      const wrap = document.createElement("div");
+      wrap.append(open);
+      text.append(wrap);
+    }
+    row.append(ic, text);
+    box.append(row);
+  }
+}
+
+async function checkPc() {
+  $("pc-lines").innerHTML = '<div class="chk"><span class="ic run">…</span><div>Checando…</div></div>';
+  $("pc-next").hidden = true;
+  $("pc-close").hidden = true;
+  let report;
+  try {
+    report = await call("setup_check_pc");
+  } catch {
+    $("pc-close").hidden = false;
+    return;
+  }
+  if (setupStep !== "1") return;
+  checkLines($("pc-lines"), report);
+  $("pc-close").hidden = !report.blocked;
+  $("pc-next").hidden = report.blocked;
+}
+
+async function findCable() {
+  $("cable-next").hidden = true;
+  cableName = await call("setup_find_cable").catch(() => null);
+  if (setupStep !== "2") return;
+  const found = !!cableName;
+  $("cable-ic").className = "ic " + (found ? "ok" : "bad");
+  $("cable-ic").textContent = found ? "✓" : "✕";
+  $("cable-text").textContent = found ? "Encontrei o " + cableName + "." : 'Não encontrei o "CABLE Input" no seu PC.';
+  $("cable-steps").hidden = found;
+  $("cable-site").hidden = found;
+  $("cable-check").hidden = found;
+  $("cable-next").hidden = !found;
+}
+
+function meter(level) {
+  const lit = Math.round(Math.min(1, Math.sqrt(level)) * LEVEL_BARS);
+  [...$("su-meter").children].forEach((bar, i) => bar.classList.toggle("on", i < lit));
+}
+
+async function startMeter() {
+  meter(0);
+  const mic = $("su-mic").value;
+  if (mic) await call("setup_meter", { mic }).catch(() => {});
+}
+
+async function loadDevices() {
+  try {
+    settings = await call("get_settings");
+    setupDevices = await call("setup_devices");
+  } catch {
+    return;
+  }
+  if (setupStep !== "3") return;
+  const { inputs, outputs, mic, headset } = setupDevices;
+  fillSelect($("su-mic"), inputs.map((n) => ({ value: n, label: n })), mic);
+  const phones = outputs.filter((n) => !n.toUpperCase().includes("CABLE"));
+  const options = [{ value: "", label: "nenhum (sem fone)" }, ...phones.map((n) => ({ value: n, label: n }))];
+  fillSelect($("su-headset"), options, phones.includes(headset) ? headset : "");
+  const volume = setupRedo ? Math.round(settings.headset_volume * 100) : 30;
+  $("su-volume").value = volume;
+  $("su-volume-v").textContent = volume + "%";
+  $("su-cable").textContent = cableName || settings.cable;
+  renderBeep();
+  startMeter();
+}
+
+function renderBeep() {
+  $("su-beep").disabled = !$("su-headset").value;
+}
+
+async function saveDevices() {
+  const headset = $("su-headset").value;
+  const patch = {
+    mic: $("su-mic").value,
+    headset,
+    use_headset: headset !== "",
+    headset_volume: Number($("su-volume").value) / 100,
+  };
+  try {
+    settings = await call("set_settings", { settings: { ...settings, ...patch } });
+  } catch {
+    return;
+  }
+  showStep("4");
+}
+
+async function renderGameStep() {
+  renderKeys();
+  if (!setupDevices) setupDevices = await call("setup_devices").catch(() => null);
+  $("default-cable").hidden = !setupDevices || !setupDevices.default_output_is_cable;
+}
+
+function enterTest() {
+  renderKeys();
+  clearTest();
+  renderTest();
+}
+
+// Waits for the download, then the models, then arms T (headset only, nothing to the game).
+function renderTest() {
+  if (setupStep !== "5") return;
+  let ic = ["run", "↓"];
+  let text = "Esperando o download terminar…";
+  if (downloadDone() && !engineReady) {
+    ic = ["run", "…"];
+    text = "Carregando os modelos na placa…";
+    startEngine();
+  } else if (engineReady) {
+    ic = ["ok", "✓"];
+    text = "Modelos baixados e carregados na placa";
+    if (!testArmed) {
+      testArmed = true;
+      invoke("setup_arm_test", { on: true });
+    }
+  }
+  $("t-ic").className = "ic " + ic[0];
+  $("t-ic").textContent = ic[1];
+  $("t-status").textContent = text;
+  $("t-finish").disabled = !engineReady;
+}
+
+function disarmTest() {
+  if (!testArmed) return;
+  testArmed = false;
+  invoke("setup_arm_test", { on: false });
+}
+
+function clearTest() {
+  $("t-result").hidden = true;
+  $("t-meta").textContent = "";
+  $("t-en").textContent = "";
+}
+
+function showTest(meta, en) {
+  $("t-result").hidden = false;
+  $("t-meta").textContent = meta;
+  $("t-en").textContent = en || "";
+}
+
+function onTestNotification(n) {
+  if (!testArmed) return;
+  switch (n.state) {
+    case "Recording":
+      showTest("gravando…", "");
+      break;
+    case "Translating":
+      showTest("traduzindo…", "");
+      break;
+    // An armed test phrase plays on the headset only, so it comes as Previewing.
+    case "Previewing":
+    case "Speaking":
+      showTest("saiu no seu fone · " + seconds(n.latency_ms) + " s", n.en);
+      break;
+    case "Ignored":
+      showTest("ignorado (" + (REASONS[n.reason] || n.reason) + ")", n.en);
+      break;
+    case "Error":
+      showTest(n.message, "");
+      break;
+  }
+}
+
+async function finishSetup() {
+  try {
+    await call("setup_finish");
+  } catch {
+    return;
+  }
+  testArmed = false; // setup_finish disarmed it
+  leaveSetup();
+}
+
+async function repair() {
+  $("repair-lines").hidden = true;
+  $("repair-close").hidden = true;
+  let report;
+  try {
+    report = await call("setup_check_pc");
+  } catch {
+    $("repair-close").hidden = false;
+    return;
+  }
+  if (report.blocked) {
+    checkLines($("repair-lines"), report);
+    $("repair-lines").hidden = false;
+    $("repair-close").hidden = false;
+  }
+}
+
+function wireSetup() {
+  const quit = () => invoke("setup_quit");
+  $("pc-close").addEventListener("click", quit);
+  $("repair-close").addEventListener("click", quit);
+  $("pc-next").addEventListener("click", () => showStep("2"));
+  $("setup-close").addEventListener("click", leaveSetup);
+  for (const back of document.querySelectorAll(".setup-back")) {
+    back.addEventListener("click", () => showStep(String(Number(setupStep) - 1)));
+  }
+  for (const retry of document.querySelectorAll(".dl-retry")) {
+    retry.addEventListener("click", () => call("setup_retry_download").catch(() => {}));
+  }
+  $("cable-site").addEventListener("click", () => call("open_link", { target: "VbCable" }).catch(() => {}));
+  $("cable-check").addEventListener("click", findCable);
+  $("cable-next").addEventListener("click", () => showStep("3"));
+  $("su-mic").addEventListener("change", startMeter);
+  $("su-headset").addEventListener("change", renderBeep);
+  $("su-volume").addEventListener("input", (e) => ($("su-volume-v").textContent = e.target.value + "%"));
+  $("su-beep").addEventListener("click", async () => {
+    $("su-beep").disabled = true;
+    const volume = Number($("su-volume").value) / 100;
+    await call("setup_test_beep", { headset: $("su-headset").value, volume }).catch(() => {});
+    renderBeep();
+  });
+  $("su-next").addEventListener("click", saveDevices);
+  $("sound-settings").addEventListener("click", () => call("open_link", { target: "SoundSettings" }).catch(() => {}));
+  $("game-next").addEventListener("click", () => showStep("5"));
+  $("t-again").addEventListener("click", clearTest);
+  $("t-finish").addEventListener("click", finishSetup);
+  $("s-redo").addEventListener("click", () => {
+    closeSettings();
+    openSetup("1", true);
+  });
+}
+
 (async () => {
   wireDrawer();
   wireTranslation();
   wireSounds();
   wireCapture();
   wireSettings();
+  wireSetup();
+  await listen("setup://needed", (e) => openSetup(e.payload.first_run ? "1" : "repair", false));
+  await listen("setup://progress", (e) => onProgress(e.payload));
+  await listen("setup://level", (e) => setupStep === "3" && meter(e.payload));
   await listen("engine://focus", (e) => onFocus(e.payload));
   await listen("engine://settings", (e) => onSettings(e.payload));
   await listen("engine://notification", (e) => onNotification(e.payload));

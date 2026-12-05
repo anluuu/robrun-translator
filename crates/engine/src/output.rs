@@ -107,6 +107,22 @@ impl MixerOutput {
     }
 }
 
+/// 0.3 s of 440 Hz on `device` alone, on a stream of its own (the first-run headset check).
+/// Waits until it has played (at most 2 s); never touches the engine's outputs.
+pub fn test_beep(device: &str, volume: f32) -> Result<(), EngineError> {
+    let out = MixerOutput::open(device, volume)?;
+    let rate = out.rate() as f32;
+    let tone: Vec<f32> =
+        (0..(rate * 0.3) as usize).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / rate).sin() * 0.5).collect();
+    let tone = Arc::new(tone);
+    out.with_core(&mut |core| core.play_sound("beep".into(), tone.clone()));
+    let started = Instant::now();
+    while !out.take_events().contains(&MixEvent::SoundEnded) && started.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
 impl OutputSide for MixerOutput {
     fn name(&self) -> &str {
         &self.name

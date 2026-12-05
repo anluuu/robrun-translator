@@ -10,7 +10,8 @@ use windows::core::HSTRING;
 
 use crate::EngineError;
 
-const REQUIRED: &[&str] = &["onnxruntime.dll", "cudart64_12.dll", "cublas64_12.dll", "cudnn64_9.dll"];
+/// cudart64_12.dll is not here: it sits next to the exe (needed before main() runs).
+const REQUIRED: &[&str] = &["onnxruntime.dll", "cublas64_12.dll", "cudnn64_9.dll"];
 
 pub fn prepare_runtime(dir: &Path) -> Result<(), EngineError> {
     for file in REQUIRED {

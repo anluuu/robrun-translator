@@ -4,10 +4,13 @@
 mod audio_swap;
 mod engine_host;
 mod overlay;
+mod setup_flow;
+mod setup_host;
 
 fn main() {
     tauri::Builder::default()
         .manage(engine_host::AppState::new())
+        .manage(setup_host::SetupState::default())
         .setup(|app| {
             overlay::prepare(app.handle());
             Ok(())
@@ -36,6 +39,17 @@ fn main() {
             engine_host::set_settings,
             engine_host::get_glossary,
             engine_host::set_glossary,
+            setup_host::setup_check_pc,
+            setup_host::setup_retry_download,
+            setup_host::setup_find_cable,
+            setup_host::setup_devices,
+            setup_host::setup_meter,
+            setup_host::setup_test_beep,
+            setup_host::setup_start_engine,
+            setup_host::setup_arm_test,
+            setup_host::setup_finish,
+            setup_host::setup_quit,
+            setup_host::open_link,
         ])
         .on_window_event(engine_host::on_window_event)
         .run(tauri::generate_context!())

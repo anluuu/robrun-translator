@@ -37,6 +37,7 @@ pub struct RecordBuffer {
     handed_off: Vec<(u64, Vec<f32>)>,
     /// The input stream reported an error; the mic is gone until restart.
     failure: Option<String>,
+    level: f32,
 }
 
 impl RecordBuffer {
@@ -52,6 +53,7 @@ impl RecordBuffer {
             last_ticket: 0,
             handed_off: Vec::new(),
             failure: None,
+            level: 0.0,
         }
     }
 
@@ -118,7 +120,13 @@ impl RecordBuffer {
         self.failure = Some(why);
     }
 
+    /// Peak of the last block from the mic (0..=1), recording or not: the first-run meter.
+    pub fn level(&self) -> f32 {
+        self.level
+    }
+
     pub fn push(&mut self, interleaved: &[f32], channels: usize) {
+        self.level = interleaved.iter().fold(0.0f32, |peak, s| peak.max(s.abs())).min(1.0);
         if self.owner.is_none() || channels == 0 {
             return;
         }
@@ -189,6 +197,11 @@ impl Recorder {
     /// The mic's sample rate (what a `LiveChain` takes in).
     pub fn rate(&self) -> u32 {
         self.rate
+    }
+
+    /// Peak of the last block from the mic (0..=1).
+    pub fn level(&self) -> f32 {
+        self.buf.lock().unwrap_or_else(|e| e.into_inner()).level()
     }
 
     /// Starts (Some) or cuts (None) live voice. Prefer `release_live` to end it with a fade.
@@ -274,6 +287,15 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn level_follows_the_last_block() {
+        let mut b = RecordBuffer::new(48_000, 1.0);
+        b.push(&[0.1, -0.5], 1);
+        assert_eq!(b.level(), 0.5);
+        b.push(&[0.2], 1);
+        assert_eq!(b.level(), 0.2);
+    }
 
     #[test]
     fn buffer_ignores_audio_before_start_and_caps_length() {

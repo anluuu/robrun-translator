@@ -31,6 +31,13 @@ pub struct Settings {
     pub summon_key: String,
     /// Hear your own live voice (translation off) on the headset.
     pub monitor_live_voice: bool,
+    /// The first-run screens were finished. A file written before they existed counts as done.
+    #[serde(default = "yes")]
+    pub setup_done: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -51,6 +58,7 @@ impl Default for Settings {
             profile_key: "F6".into(),
             summon_key: "F7".into(),
             monitor_live_voice: false,
+            setup_done: false,
         }
     }
 }
@@ -148,6 +156,14 @@ mod tests {
         let p = dir.path().join("settings.toml");
         std::fs::write(&p, body).unwrap();
         p
+    }
+
+    #[test]
+    fn setup_done_is_false_only_for_a_new_pc() {
+        assert!(!Settings::default().setup_done);
+        let d = tempfile::tempdir().unwrap();
+        assert!(Settings::load(&write(&d, "talk_key = \"T\"\n")).unwrap().setup_done, "old file = done");
+        assert!(!Settings::load(&d.path().join("missing.toml")).unwrap().setup_done);
     }
 
     #[test]

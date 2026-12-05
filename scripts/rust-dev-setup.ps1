@@ -22,7 +22,6 @@ function Copy-IfNewer([string]$src, [string]$dstDir) {
 Copy-IfNewer "$base\modelos\whisper-ggml\ggml-medium-q8_0.bin" "$data\models\whisper"
 Copy-IfNewer "$base\modelos\kokoro\kokoro-v1.0.onnx" "$data\models\kokoro"
 Copy-IfNewer "$base\modelos\kokoro\voices-v1.0.bin" "$data\models\kokoro"
-Copy-IfNewer "$base\spike-rust\vocab.json" "$data\models\kokoro"
 
 # Runtime DLLs: ONNX Runtime + NVIDIA pip wheels, then the CUDA 12.9 toolkit ones on top
 Get-ChildItem "$site\onnxruntime\capi\*.dll" | ForEach-Object { Copy-IfNewer $_.FullName "$data\runtime" }

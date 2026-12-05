@@ -204,10 +204,10 @@ mod tests {
     #[test]
     fn previews_change_nothing() {
         let (mut m, t) = (OverlayModel::new(), Instant::now());
-        m.on_notification(&Notification::Previewing { en: "Enemy on the left".into() }, MICHAEL, t);
+        m.on_notification(&Notification::Previewing { en: "Enemy on the left".into(), latency_ms: 400 }, MICHAEL, t);
         assert_eq!(m.view(t, true), None);
         m.on_notification(&Notification::Recording, MICHAEL, t);
-        m.on_notification(&Notification::Previewing { en: "Enemy on the left".into() }, MICHAEL, t);
+        m.on_notification(&Notification::Previewing { en: "Enemy on the left".into(), latency_ms: 400 }, MICHAEL, t);
         assert_eq!(shown(&mut m, t).map(|v| v.0), Some(OverlayKind::Recording));
     }
 }
