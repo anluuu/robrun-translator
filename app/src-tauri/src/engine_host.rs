@@ -188,13 +188,19 @@ pub struct AppState {
 
 impl AppState {
     pub fn new() -> Arc<AppState> {
-        let dir = DataDir::resolve();
+        AppState::with_dir(DataDir::resolve())
+    }
+
+    fn with_dir(dir: DataDir) -> Arc<AppState> {
         let profiles_path = dir.profiles_file();
         let (book, load_error) = match ProfileBook::load(&profiles_path) {
             Ok(book) => (book, None),
             Err(e) => (ProfileBook::defaults(), Some(e.to_string())),
         };
         let profiles = ProfileStore::new(profiles_path, book);
+        // The window lists the sounds before the engine starts; decoding (and setting aside an
+        // invalid file, with a warning) waits for `load_sounds`.
+        let board = SoundBoard::load(&dir.sounds_file()).unwrap_or_default();
         Arc::new(AppState {
             dir,
             profiles,
@@ -207,7 +213,7 @@ impl AppState {
             talk_held: AtomicBool::new(false),
             live_hold: AtomicBool::new(false),
             summoned: AtomicBool::new(false),
-            sounds: Mutex::new(Sounds::default()),
+            sounds: Mutex::new(Sounds { board, decoded: HashMap::new() }),
             overlay: Arc::new(Mutex::new(OverlayModel::new())),
         })
     }
@@ -653,6 +659,8 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     let profile_key = SharedKey::new(parse(&settings.profile_key)?);
     let summon_key = SharedKey::new(parse(&settings.summon_key)?);
     let sound_warnings = state.load_sounds(&player, &settings.reserved_keys());
+    // Loading may have taken keys away (or set an invalid file aside): the window shows that.
+    let _ = app.emit("engine://sounds", &state.sounds().board);
     let taps = TapKeys::new(watched_taps(profile_key.get(), summon_key.get(), &state.sounds().board));
     let focus_rule = Arc::new(FocusRule::new(settings.only_when_game_focused, &settings.game_process));
     let mut focus = FocusWatcher::new(focus_rule.clone());
@@ -784,4 +792,29 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
         taps,
         _keys: keys,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window asks for the soundboard before the engine loads (it starts on `ui_ready`),
+    /// so the saved list must be there from the start, not only after the models load.
+    #[test]
+    fn saved_sounds_are_known_before_the_engine_starts() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = DataDir { root: data.path().to_path_buf() };
+        let entry = rrt_engine::sounds::SoundEntry {
+            name: "Buzina".into(),
+            emoji: "🔊".into(),
+            file: "buzina.wav".into(),
+            key: "1".into(),
+        };
+        SoundBoard { stop_key: "Num0".into(), sounds: vec![entry] }.save(&dir.sounds_file()).unwrap();
+
+        let state = AppState::with_dir(dir);
+
+        let names: Vec<String> = state.sounds().board.sounds.iter().map(|s| s.name.clone()).collect();
+        assert_eq!(names, ["Buzina"]);
+    }
 }
