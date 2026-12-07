@@ -11,7 +11,8 @@ use rrt_engine::recorder::Recorder;
 use rrt_engine::setup::download::{Downloader, Phase, Progress};
 use rrt_engine::setup::links::{self, LinkTarget};
 use rrt_engine::setup::manifest::{items, missing, required_free};
-use rrt_engine::setup::pc::{PcReport, check_pc, free_space, query_nvidia};
+use rrt_engine::gpu::{GPU, Gpu};
+use rrt_engine::setup::pc::{PcReport, check_pc, free_space, query_adapters, query_nvidia, vulkan_present};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
@@ -72,7 +73,12 @@ impl SetupState {
 pub async fn setup_check_pc(app: AppHandle, state: State<'_, Arc<AppState>>, setup: State<'_, SetupState>) -> Result<PcReport, String> {
     let root = state.dir.root.clone();
     let todo = missing(&root, &items());
-    let report = check_pc(&query_nvidia(), free_space(&root), required_free(&todo));
+    // The AMD build does not use nvml: its verdict comes from DXGI and Vulkan.
+    let nvidia = match GPU {
+        Gpu::Nvidia => query_nvidia(),
+        Gpu::Amd => Err("versão AMD".to_string()),
+    };
+    let report = check_pc(GPU, &nvidia, &query_adapters(), vulkan_present(), free_space(&root), required_free(&todo));
     if !report.blocked {
         if todo.is_empty() {
             let done = Progress { done: 0, total: 0, label: String::new(), phase: Phase::Done };
