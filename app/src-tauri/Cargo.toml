@@ -3,8 +3,14 @@ name = "rrt-app"
 edition.workspace = true
 version.workspace = true
 
+# Forwarded to rrt-engine; see crates/engine/Cargo.toml.
+[features]
+default = ["nvidia"]
+nvidia = ["rrt-engine/nvidia"]
+amd = ["rrt-engine/amd"]
+
 [dependencies]
-rrt-engine = { path = "../../crates/engine" }
+rrt-engine = { path = "../../crates/engine", default-features = false }
 serde = { version = "1", features = ["derive"] }
 # custom-protocol embeds ../ui in the exe, so a plain `cargo build` works without the Tauri CLI.
 tauri = { version = "2", features = ["custom-protocol"] }

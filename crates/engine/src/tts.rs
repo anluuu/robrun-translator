@@ -4,10 +4,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use ort::ep::cuda::ConvAlgorithmSearch;
-use ort::ep::{ArenaExtendStrategy, CUDA};
 use ort::environment::Environment;
 use ort::session::Session;
+use ort::session::builder::SessionBuilder;
 use ort::value::Tensor;
 
 use crate::audio_types::Audio;
@@ -94,6 +93,33 @@ pub struct Tts {
     voices: HashMap<String, VoiceStyles>,
 }
 
+#[cfg(feature = "nvidia")]
+fn with_gpu_provider(builder: SessionBuilder) -> Result<SessionBuilder, EngineError> {
+    use ort::ep::cuda::ConvAlgorithmSearch;
+    use ort::ep::{ArenaExtendStrategy, CUDA};
+    let cuda = CUDA::default()
+        .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
+        .with_conv_algorithm_search(ConvAlgorithmSearch::Default)
+        .with_conv_max_workspace(false)
+        .build()
+        .error_on_failure();
+    builder
+        .with_execution_providers([cuda])
+        .map_err(|e| EngineError::Runtime(format!("CUDA no ONNX Runtime: {e}")))
+}
+
+/// DirectML cannot run with memory patterns or parallel execution (ONNX Runtime's DML provider docs).
+#[cfg(feature = "amd")]
+fn with_gpu_provider(builder: SessionBuilder) -> Result<SessionBuilder, EngineError> {
+    builder
+        .with_memory_pattern(false)
+        .map_err(model_err)?
+        .with_parallel_execution(false)
+        .map_err(model_err)?
+        .with_execution_providers([ort::ep::DirectML::default().build().error_on_failure()])
+        .map_err(|e| EngineError::Runtime(format!("DirectML no ONNX Runtime: {e}")))
+}
+
 impl Tts {
     pub fn load(dir: &DataDir) -> Result<Tts, EngineError> {
         let voices_file = dir.kokoro_voices();
@@ -110,16 +136,7 @@ impl Tts {
             return Err(model_err(format!("não encontrei {}", model.display())));
         }
         let env = ort_env(&dir.runtime_dir().join("onnxruntime.dll"))?;
-        let cuda = CUDA::default()
-            .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
-            .with_conv_algorithm_search(ConvAlgorithmSearch::Default)
-            .with_conv_max_workspace(false)
-            .build()
-            .error_on_failure();
-        let session = Session::builder(&env)
-            .map_err(model_err)?
-            .with_execution_providers([cuda])
-            .map_err(|e| EngineError::Runtime(format!("CUDA no ONNX Runtime: {e}")))?
+        let session = with_gpu_provider(Session::builder(&env).map_err(model_err)?)?
             .commit_from_file(&model)
             .map_err(|e| model_err(format!("{}: {e}", model.display())))?;
         Ok(Tts { session, espeak, vocab, voices_file, voices: HashMap::new() })
