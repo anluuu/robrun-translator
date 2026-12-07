@@ -15,10 +15,12 @@ use rrt_engine::output::{MixPlayer, OutputSide, Route, SoundState};
 use rrt_engine::pipeline::{Input, Notification, Pipeline, PipelineConfig, SharedHint};
 use rrt_engine::profiles::{Profile, ProfileStore};
 use rrt_engine::recorder::{Recorder, TakeOwner};
+use rrt_engine::gpu::{GPU, Gpu};
 use rrt_engine::runtime::prepare_runtime;
+use rrt_engine::setup::pc::{best_adapter, query_adapters};
 use rrt_engine::setup::manifest::{items, missing};
 use rrt_engine::sounds::{KeyTarget, Sound, SoundBoard, decode_sound};
-use rrt_engine::tts::{Tts, VoiceSpec};
+use rrt_engine::tts::{Tts, VoiceSpec, provider_warning};
 use rrt_engine::voices::list_english_voices;
 use rrt_engine::{DataDir, EngineError, Glossary, ProfileBook, Settings};
 use serde::Serialize;
@@ -622,8 +624,14 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
 
     let mut asr = Asr::load(&dir.whisper_model(), &dir.vad_model())?;
     asr.warm_up()?;
-    let mut tts = Tts::load(dir)?;
+    // DirectML runs on the card with the most memory (the AMD build; CUDA picks its own).
+    let adapter = match GPU {
+        Gpu::Amd => best_adapter(&query_adapters()).map(|a| a.index),
+        Gpu::Nvidia => None,
+    };
+    let mut tts = Tts::load(dir, adapter)?;
     tts.warm_up(&VoiceSpec::from(&state.active_profile()))?;
+    let voice_warning = provider_warning(tts.provider()).map(str::to_string);
 
     let notify: Notify = {
         let (app, state) = (app.clone(), state.clone());
@@ -775,7 +783,7 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
         )
     };
     notify(Notification::Ready);
-    for message in audio_warnings.into_iter().chain(sound_warnings) {
+    for message in audio_warnings.into_iter().chain(sound_warnings).chain(voice_warning) {
         notify(Notification::Warning { message });
     }
     Ok(EngineParts {

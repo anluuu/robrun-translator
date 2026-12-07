@@ -7,7 +7,9 @@ use std::time::Instant;
 
 use rrt_engine::asr::Asr;
 use rrt_engine::audio_types::Audio;
+use rrt_engine::gpu::{GPU, Gpu};
 use rrt_engine::runtime::prepare_runtime;
+use rrt_engine::setup::pc::{best_adapter, query_adapters};
 use rrt_engine::text::split_chunks;
 use rrt_engine::tts::{Tts, VoiceSpec};
 use rrt_engine::{DataDir, EngineError, Glossary, ProfileBook};
@@ -76,7 +78,12 @@ fn run() -> Result<bool, String> {
     println!("Perfil: {} ({}, velocidade {}, tom {:+})", profile.name, profile.voice, profile.speed, profile.pitch);
     let spec = VoiceSpec::from(&profile);
     let mut asr = Asr::load(&dir.whisper_model(), &dir.vad_model()).map_err(e)?;
-    let mut tts = Tts::load(&dir).map_err(e)?;
+    let adapter = match GPU {
+        Gpu::Amd => best_adapter(&query_adapters()).map(|a| a.index),
+        Gpu::Nvidia => None,
+    };
+    let mut tts = Tts::load(&dir, adapter).map_err(e)?;
+    println!("Kokoro em: {:?}", tts.provider());
     asr.warm_up().map_err(e)?;
     tts.warm_up(&spec).map_err(e)?;
     let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;

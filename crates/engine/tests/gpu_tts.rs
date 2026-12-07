@@ -28,7 +28,7 @@ fn phonemes_match_python_reference() {
 #[test]
 #[ignore = "gpu"]
 fn synthesizes_audible_speech_without_long_silence() {
-    let mut tts = Tts::load(&data()).unwrap();
+    let mut tts = Tts::load(&data(), None).unwrap();
     let michael = spec("am_michael", 0);
     tts.warm_up(&michael).unwrap();
     let a = tts.synthesize("Watch out, two enemies behind the wall.", &michael).unwrap();
@@ -43,7 +43,7 @@ fn synthesizes_audible_speech_without_long_silence() {
 #[test]
 #[ignore = "gpu"]
 fn unknown_voice_is_a_clear_error() {
-    let mut tts = Tts::load(&data()).unwrap();
+    let mut tts = Tts::load(&data(), None).unwrap();
     let e = tts.synthesize("Hello.", &spec("xx_nobody", 0)).err().unwrap();
     assert!(e.to_string().contains("xx_nobody"), "{e}");
 }
@@ -51,7 +51,7 @@ fn unknown_voice_is_a_clear_error() {
 #[test]
 #[ignore = "gpu"]
 fn pitch_keeps_duration() {
-    let mut tts = Tts::load(&data()).unwrap();
+    let mut tts = Tts::load(&data(), None).unwrap();
     let normal = tts.synthesize("Enemy on the left.", &spec("am_michael", 0)).unwrap();
     let high = tts.synthesize("Enemy on the left.", &spec("am_michael", 7)).unwrap();
     assert_eq!(high.rate, 36_000);
@@ -62,7 +62,7 @@ fn pitch_keeps_duration() {
 #[test]
 #[ignore = "gpu"]
 fn switching_voice_works() {
-    let mut tts = Tts::load(&data()).unwrap();
+    let mut tts = Tts::load(&data(), None).unwrap();
     let michael = tts.synthesize("Enemy on the left.", &spec("am_michael", 0)).unwrap();
     let adam = tts.synthesize("Enemy on the left.", &spec("am_adam", 0)).unwrap();
     assert!(!michael.samples.is_empty() && !adam.samples.is_empty());
