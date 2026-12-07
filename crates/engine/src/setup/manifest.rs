@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use crate::EngineError;
+use crate::gpu::{GPU, Gpu};
 
 pub const GIB: u64 = 1 << 30;
 
@@ -73,11 +74,56 @@ fn wheel(id: &str, label: &str, path: &str, size: u64, sha256: &str, unpacked: u
     }
 }
 
-/// What the first run downloads, in download order. Versions are the ones the owner's PC runs.
+/// What the first run of this build downloads, in download order.
 pub fn items() -> Vec<Item> {
-    const ORT: [&str; 3] = ["onnxruntime.dll", "onnxruntime_providers_cuda.dll", "onnxruntime_providers_shared.dll"];
-    const CUBLAS: [&str; 2] = ["cublas64_12.dll", "cublasLt64_12.dll"];
-    vec![
+    items_for(GPU)
+}
+
+/// What a flavor downloads, in download order. Versions are the ones tested on the owner's PC.
+/// Both flavors share Whisper, the VAD and the voices; Kokoro and the runtime differ.
+pub fn items_for(gpu: Gpu) -> Vec<Item> {
+    let [whisper, vad, voices] = shared_items();
+    match gpu {
+        Gpu::Nvidia => {
+            let mut list = vec![whisper, vad, kokoro_original(), voices];
+            list.extend(nvidia_runtime());
+            list
+        }
+        Gpu::Amd => vec![whisper, vad, kokoro_dml(), voices, onnxruntime_dml()],
+    }
+}
+
+/// Kokoro with its 3 depthwise ConvTranspose nodes rewritten for DirectML (scripts/patch-kokoro-dml.py),
+/// published once in this repo's Release modelos-amd-v1.
+fn kokoro_dml() -> Item {
+    file(
+        "kokoro-dml",
+        "voz em inglês (Kokoro)",
+        "https://github.com/anluuu/robrun-translator/releases/download/modelos-amd-v1/kokoro-v1.0-dml.onnx",
+        325_560_236,
+        "6b5ed4ab76dd2822451c7cda8c76619f4d85fd0f8f0cd4fb0fc40579ceec50b5",
+        "models/kokoro/kokoro-v1.0-dml.onnx",
+    )
+}
+
+/// ONNX Runtime with the DirectML provider (DirectML.dll ships in the same wheel).
+fn onnxruntime_dml() -> Item {
+    const DML: [&str; 3] = ["onnxruntime.dll", "DirectML.dll", "onnxruntime_providers_shared.dll"];
+    wheel(
+        "onnxruntime-dml",
+        "ONNX Runtime (DirectML)",
+        "88/ea/33814eb0ec96775eda4c1d30b0d86e91d7d2cd0d84c66d3915aef0e06fa3/onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl",
+        25_111_930,
+        "f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614",
+        39_661_184,
+        "onnxruntime/capi",
+        &DML,
+        &DML,
+    )
+}
+
+fn shared_items() -> [Item; 3] {
+    [
         file(
             "whisper",
             "modelo de fala (Whisper)",
@@ -95,14 +141,6 @@ pub fn items() -> Vec<Item> {
             "models/whisper/ggml-silero-v5.1.2.bin",
         ),
         file(
-            "kokoro",
-            "voz em inglês (Kokoro)",
-            "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx",
-            325_532_387,
-            "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
-            "models/kokoro/kokoro-v1.0.onnx",
-        ),
-        file(
             "voices",
             "vozes da Kokoro",
             "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin",
@@ -110,6 +148,25 @@ pub fn items() -> Vec<Item> {
             "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
             "models/kokoro/voices-v1.0.bin",
         ),
+    ]
+}
+
+fn kokoro_original() -> Item {
+    file(
+        "kokoro",
+        "voz em inglês (Kokoro)",
+        "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx",
+        325_532_387,
+        "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
+        "models/kokoro/kokoro-v1.0.onnx",
+    )
+}
+
+/// ONNX Runtime with the CUDA provider, and the CUDA libraries it and whisper.cpp need.
+fn nvidia_runtime() -> Vec<Item> {
+    const ORT: [&str; 3] = ["onnxruntime.dll", "onnxruntime_providers_cuda.dll", "onnxruntime_providers_shared.dll"];
+    const CUBLAS: [&str; 2] = ["cublas64_12.dll", "cublasLt64_12.dll"];
+    vec![
         wheel(
             "onnxruntime",
             "ONNX Runtime",
@@ -215,6 +272,7 @@ pub fn required_free(missing: &[Item]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu::Gpu;
 
     fn put(root: &Path, rel: &str, len: u64) {
         let p = root.join(rel);
@@ -223,8 +281,13 @@ mod tests {
         f.set_len(len).unwrap();
     }
 
+    // The pre-existing tests pin the NVIDIA list, so they hold in both build flavors.
+    fn nvidia() -> Vec<Item> {
+        items_for(Gpu::Nvidia)
+    }
+
     fn item(id: &str) -> Item {
-        items().into_iter().find(|i| i.id == id).unwrap()
+        nvidia().into_iter().find(|i| i.id == id).unwrap()
     }
 
     fn ids(list: &[Item]) -> Vec<&str> {
@@ -233,9 +296,7 @@ mod tests {
 
     #[test]
     fn items_are_the_pinned_ones() {
-        let all = items();
-        assert_eq!(ids(&all), ["whisper", "vad", "kokoro", "voices", "onnxruntime", "cudnn", "cublas", "cufft"]);
-        for i in &all {
+        for i in nvidia().iter().chain(&items_for(Gpu::Amd)) {
             assert_eq!(i.sha256.len(), 64, "{}", i.id);
             assert!(i.sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{}", i.id);
             assert!(i.url.starts_with("https://"), "{}", i.id);
@@ -247,7 +308,7 @@ mod tests {
 
     #[test]
     fn fresh_install_needs_about_6_gb() {
-        let need = required_free(&items());
+        let need = required_free(&nvidia());
         assert!(need > 5 * GIB && need <= 6 * GIB, "{need}");
         assert_eq!(required_free(&[]), 0);
     }
@@ -258,20 +319,20 @@ mod tests {
         let (whisper, vad) = (item("whisper"), item("vad"));
         put(d.path(), &whisper.expect[0], whisper.size);
         put(d.path(), &vad.expect[0], vad.size - 1);
-        let gone = missing(d.path(), &items());
+        let gone = missing(d.path(), &nvidia());
         assert_eq!(ids(&gone), ["vad", "kokoro", "voices", "onnxruntime", "cudnn", "cublas", "cufft"]);
     }
 
     #[test]
     fn dev_data_without_record_counts_as_installed() {
         let d = tempfile::tempdir().unwrap();
-        for i in items() {
+        for i in nvidia() {
             for rel in &i.expect {
                 let len = if matches!(i.unpack, Unpack::File { .. }) { i.size } else { 7 };
                 put(d.path(), rel, len);
             }
         }
-        assert!(missing(d.path(), &items()).is_empty());
+        assert!(missing(d.path(), &nvidia()).is_empty());
     }
 
     #[test]
@@ -283,5 +344,43 @@ mod tests {
         assert_eq!(ids(&missing(d.path(), std::slice::from_ref(&cufft))), ["cufft"]);
         record_installed(d.path(), "cufft", &[("runtime/cufft64_11.dll".into(), 9)]).unwrap();
         assert!(missing(d.path(), &[cufft]).is_empty());
+    }
+
+    #[test]
+    fn nvidia_items_did_not_change() {
+        assert_eq!(ids(&items_for(Gpu::Nvidia)), ["whisper", "vad", "kokoro", "voices", "onnxruntime", "cudnn", "cublas", "cufft"]);
+    }
+
+    #[test]
+    fn amd_items_are_the_pinned_ones() {
+        let all = items_for(Gpu::Amd);
+        assert_eq!(ids(&all), ["whisper", "vad", "kokoro-dml", "voices", "onnxruntime-dml"]);
+        let k = all.iter().find(|i| i.id == "kokoro-dml").unwrap();
+        assert_eq!((k.size, k.sha256.as_str()), (325_560_236, "6b5ed4ab76dd2822451c7cda8c76619f4d85fd0f8f0cd4fb0fc40579ceec50b5"));
+        assert_eq!(k.expect, ["models/kokoro/kokoro-v1.0-dml.onnx"]);
+        let o = all.iter().find(|i| i.id == "onnxruntime-dml").unwrap();
+        assert_eq!(o.unpacked, 39_661_184);
+        assert_eq!(o.expect, ["runtime/onnxruntime.dll", "runtime/DirectML.dll", "runtime/onnxruntime_providers_shared.dll"]);
+    }
+
+    #[test]
+    fn amd_fresh_install_needs_about_2_gb() {
+        let need = required_free(&items_for(Gpu::Amd));
+        assert!((2 * GIB..3 * GIB).contains(&need), "{need}");
+    }
+
+    #[test]
+    fn amd_items_missing_after_an_nvidia_install() {
+        // An NVIDIA install leaves the AMD Kokoro and runtime missing, the shared models installed.
+        let d = tempfile::tempdir().unwrap();
+        for i in nvidia() {
+            let len = if matches!(i.unpack, Unpack::File { .. }) { i.size } else { 7 };
+            for rel in &i.expect {
+                put(d.path(), rel, len);
+            }
+            let files: Vec<(String, u64)> = i.expect.iter().map(|rel| (rel.clone(), len)).collect();
+            record_installed(d.path(), &i.id, &files).unwrap();
+        }
+        assert_eq!(ids(&missing(d.path(), &items_for(Gpu::Amd))), ["kokoro-dml", "onnxruntime-dml"]);
     }
 }

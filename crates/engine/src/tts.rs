@@ -239,4 +239,34 @@ mod tests {
         let spec = VoiceSpec::from(&book.profiles[1]);
         assert_eq!(spec, VoiceSpec { voice: "am_adam".into(), speed: 1.0, pitch: -4 });
     }
+
+    /// The DirectML rewrite (scripts/patch-kokoro-dml.py) must not change Kokoro's output.
+    /// Needs RRT_DATA_DIR with both models (amd-data links the original next to the -dml copy).
+    #[cfg(feature = "amd")]
+    #[test]
+    #[ignore = "needs the data dir with both Kokoro models"]
+    fn patched_kokoro_matches_the_original_on_cpu() {
+        use crate::gpu::Gpu;
+        let dir = DataDir::resolve();
+        let env = ort_env(&dir.runtime_dir().join("onnxruntime.dll")).unwrap();
+        let styles = VoiceStyles::load(&dir.kokoro_voices(), "am_michael").unwrap();
+        let run = |model: PathBuf| -> Vec<f32> {
+            // No provider registered: ONNX Runtime runs on the CPU.
+            let mut session = Session::builder(&env).unwrap().commit_from_file(&model).unwrap();
+            let mut ids = vec![0i64];
+            ids.extend(50..90);
+            ids.push(0);
+            let n = ids.len();
+            let tokens = Tensor::from_array(([1usize, n], ids)).unwrap();
+            let style = Tensor::from_array(([1usize, STYLE_DIM], styles.for_tokens(1).to_vec())).unwrap();
+            let speed = Tensor::from_array(([1usize], vec![1.0f32])).unwrap();
+            let outputs = session.run(ort::inputs!["tokens" => tokens, "style" => style, "speed" => speed]).unwrap();
+            outputs["audio"].try_extract_tensor::<f32>().unwrap().1.to_vec()
+        };
+        let original = run(dir.kokoro_model_for(Gpu::Nvidia));
+        let patched = run(dir.kokoro_model_for(Gpu::Amd));
+        assert_eq!(original.len(), patched.len());
+        let max_diff = original.iter().zip(&patched).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert_eq!(max_diff, 0.0);
+    }
 }
