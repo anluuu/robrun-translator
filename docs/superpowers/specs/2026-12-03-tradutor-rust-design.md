@@ -35,7 +35,7 @@ O dono escolheu reescrever em Rust, sabendo que Python + interface web teria men
 
 **Não-metas (agora)**
 
-- Placas AMD/Intel e modo só no processador. O programa avisa e não roda.
+- Placas Intel (a versão AMD deve rodar nelas, mas não foi testada) e modo só no processador.
 - O "modo 3" da versão Python (transcrever + glossário exato + tradutor Marian). O glossário continua como dica para o Whisper.
 - Outras línguas, outros jogos, clonagem de voz, macOS/Linux.
 - Atualização automática. Na v1, uma versão nova é reinstalada por cima.
