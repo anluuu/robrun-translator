@@ -709,7 +709,10 @@ mod tests {
             println!("skipped (set RRT_ONLINE=1)");
             return;
         }
-        for item in crate::setup::manifest::items() {
+        // Both installers' lists (the shared models are asked twice: cheap, HEAD only).
+        use crate::gpu::Gpu;
+        use crate::setup::manifest::items_for;
+        for item in items_for(Gpu::Nvidia).into_iter().chain(items_for(Gpu::Amd)) {
             let len = head_length(&item.url).unwrap_or_else(|e| panic!("{}: {e}", item.id));
             assert_eq!(len, item.size, "{}", item.id);
             println!("OK {} {}", item.id, len);

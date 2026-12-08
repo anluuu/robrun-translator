@@ -23,8 +23,16 @@ impl DataDir {
     pub fn vad_model(&self) -> PathBuf {
         self.root.join("models/whisper/ggml-silero-v5.1.2.bin")
     }
+    /// The Kokoro model this build runs.
     pub fn kokoro_model(&self) -> PathBuf {
-        self.root.join("models/kokoro/kokoro-v1.0.onnx")
+        self.kokoro_model_for(crate::gpu::GPU)
+    }
+    /// The AMD flavor runs a copy rewritten for DirectML (see scripts/patch-kokoro-dml.py).
+    pub fn kokoro_model_for(&self, gpu: crate::gpu::Gpu) -> PathBuf {
+        match gpu {
+            crate::gpu::Gpu::Nvidia => self.root.join("models/kokoro/kokoro-v1.0.onnx"),
+            crate::gpu::Gpu::Amd => self.root.join("models/kokoro/kokoro-v1.0-dml.onnx"),
+        }
     }
     pub fn kokoro_voices(&self) -> PathBuf {
         self.root.join("models/kokoro/voices-v1.0.bin")
@@ -80,5 +88,13 @@ mod tests {
         std::fs::create_dir_all(exe.path().join("espeak")).unwrap();
         std::fs::write(exe.path().join("espeak/espeak-ng.dll"), b"x").unwrap();
         assert_eq!(dir.espeak_dir_in(Some(exe.path())), exe.path().join("espeak"));
+    }
+
+    #[test]
+    fn kokoro_path_depends_on_the_flavor() {
+        use crate::gpu::Gpu;
+        let d = DataDir { root: "C:/d".into() };
+        assert!(d.kokoro_model_for(Gpu::Nvidia).ends_with("models/kokoro/kokoro-v1.0.onnx"));
+        assert!(d.kokoro_model_for(Gpu::Amd).ends_with("models/kokoro/kokoro-v1.0-dml.onnx"));
     }
 }

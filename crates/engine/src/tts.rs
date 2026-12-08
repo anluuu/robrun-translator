@@ -1,13 +1,13 @@
-//! English text → speech with Kokoro (ONNX Runtime on CUDA) and espeak-ng phonemes.
+//! English text → speech with Kokoro (ONNX Runtime: CUDA in the NVIDIA build, DirectML in the AMD
+//! build, the CPU if DirectML fails) and espeak-ng phonemes.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use ort::ep::cuda::ConvAlgorithmSearch;
-use ort::ep::{ArenaExtendStrategy, CUDA};
 use ort::environment::Environment;
 use ort::session::Session;
+use ort::session::builder::SessionBuilder;
 use ort::value::Tensor;
 
 use crate::audio_types::Audio;
@@ -87,6 +87,7 @@ pub fn pitch_plan(speed: f32, pitch: i32) -> (f32, u32) {
 
 pub struct Tts {
     session: Session,
+    provider: TtsProvider,
     espeak: Espeak,
     vocab: HashMap<char, i64>,
     voices_file: PathBuf,
@@ -94,8 +95,147 @@ pub struct Tts {
     voices: HashMap<String, VoiceStyles>,
 }
 
+/// Where Kokoro runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TtsProvider {
+    Cuda,
+    DirectMl,
+    Cpu,
+}
+
+const CPU_VOICE: &str = "A voz está rodando no processador: pode sair mais devagar.";
+
+/// What the window tells the player about where the voice runs (only the slow case).
+pub fn provider_warning(p: TtsProvider) -> Option<&'static str> {
+    (p == TtsProvider::Cpu).then_some(CPU_VOICE)
+}
+
+/// `primary`, or `fallback` if it fails. The bool is true when the fallback was used.
+pub fn open_with_fallback<T>(
+    primary: impl FnOnce() -> Result<T, EngineError>,
+    fallback: impl FnOnce() -> Result<T, EngineError>,
+) -> Result<(T, bool), EngineError> {
+    match primary() {
+        Ok(v) => Ok((v, false)),
+        Err(first) => match fallback() {
+            Ok(v) => Ok((v, true)),
+            Err(second) => Err(model_err(format!("na placa de vídeo: {first}; no processador: {second}"))),
+        },
+    }
+}
+
+/// Opens with `on_card` and warms up; if either fails, opens with `on_cpu` and warms up there.
+/// The bool is true when the CPU was used.
+pub fn warm_or_cpu<T>(
+    on_card: impl FnOnce() -> Result<T, EngineError>,
+    on_cpu: impl FnOnce() -> Result<T, EngineError>,
+    warm: impl Fn(&mut T) -> Result<(), EngineError>,
+) -> Result<(T, bool), EngineError> {
+    open_with_fallback(
+        || {
+            let mut t = on_card()?;
+            warm(&mut t)?;
+            Ok(t)
+        },
+        || {
+            let mut t = on_cpu()?;
+            warm(&mut t)?;
+            Ok(t)
+        },
+    )
+}
+
+fn commit(mut builder: SessionBuilder, model: &Path) -> Result<Session, EngineError> {
+    builder.commit_from_file(model).map_err(|e| model_err(format!("{}: {e}", model.display())))
+}
+
+#[cfg(feature = "nvidia")]
+fn open_session(env: &Environment, model: &Path, _adapter: Option<u32>) -> Result<(Session, TtsProvider), EngineError> {
+    use ort::ep::cuda::ConvAlgorithmSearch;
+    use ort::ep::{ArenaExtendStrategy, CUDA};
+    let cuda = CUDA::default()
+        .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
+        .with_conv_algorithm_search(ConvAlgorithmSearch::Default)
+        .with_conv_max_workspace(false)
+        .build()
+        .error_on_failure();
+    let builder = Session::builder(env)
+        .map_err(model_err)?
+        .with_execution_providers([cuda])
+        .map_err(|e| EngineError::Runtime(format!("CUDA no ONNX Runtime: {e}")))?;
+    Ok((commit(builder, model)?, TtsProvider::Cuda))
+}
+
+/// DirectML on the card `adapter` (DXGI index; None = the default card), checked with one short
+/// run; if anything fails, the CPU. DirectML cannot run with memory patterns or parallel execution.
+#[cfg(feature = "amd")]
+fn open_session(env: &Environment, model: &Path, adapter: Option<u32>) -> Result<(Session, TtsProvider), EngineError> {
+    let on_card = || -> Result<Session, EngineError> {
+        let mut dml = ort::ep::DirectML::default();
+        if let Some(index) = adapter {
+            dml = dml.with_device_id(index as i32);
+        }
+        let builder = Session::builder(env)
+            .map_err(model_err)?
+            .with_memory_pattern(false)
+            .map_err(model_err)?
+            .with_parallel_execution(false)
+            .map_err(model_err)?
+            .with_execution_providers([dml.build().error_on_failure()])
+            .map_err(|e| EngineError::Runtime(format!("DirectML no ONNX Runtime: {e}")))?;
+        let mut session = commit(builder, model)?;
+        probe(&mut session)?;
+        Ok(session)
+    };
+    let on_cpu = || commit(Session::builder(env).map_err(model_err)?, model);
+    let (session, fell_back) = open_with_fallback(on_card, on_cpu)?;
+    Ok((session, if fell_back { TtsProvider::Cpu } else { TtsProvider::DirectMl }))
+}
+
+/// One tiny synthesis, so a card that opens the session but cannot run it is caught at load.
+#[cfg(feature = "amd")]
+fn probe(session: &mut Session) -> Result<(), EngineError> {
+    let tokens = Tensor::from_array(([1usize, 3], vec![0i64, 50, 0])).map_err(model_err)?;
+    let style = Tensor::from_array(([1usize, STYLE_DIM], vec![0f32; STYLE_DIM])).map_err(model_err)?;
+    let speed = Tensor::from_array(([1usize], vec![1.0f32])).map_err(model_err)?;
+    session
+        .run(ort::inputs!["tokens" => tokens, "style" => style, "speed" => speed])
+        .map(drop)
+        .map_err(|e| model_err(format!("teste na placa de vídeo: {e}")))
+}
+
 impl Tts {
-    pub fn load(dir: &DataDir) -> Result<Tts, EngineError> {
+    /// `adapter`: the DXGI index of the card DirectML should use (AMD build; the NVIDIA build ignores it).
+    pub fn load(dir: &DataDir, adapter: Option<u32>) -> Result<Tts, EngineError> {
+        Tts::load_with(dir, |env, model| open_session(env, model, adapter))
+    }
+
+    /// Kokoro on the CPU only (the AMD build's fallback).
+    #[cfg(feature = "amd")]
+    fn load_on_cpu(dir: &DataDir) -> Result<Tts, EngineError> {
+        Tts::load_with(dir, |env, model| Ok((commit(Session::builder(env).map_err(model_err)?, model)?, TtsProvider::Cpu)))
+    }
+
+    /// `load`, then the warm-up phrase in `spec`'s voice. In the AMD build a warm-up that fails on
+    /// the card reopens Kokoro on the CPU (the probe in `load` only catches the cards that fail at once).
+    pub fn load_warm(dir: &DataDir, adapter: Option<u32>, spec: &VoiceSpec) -> Result<Tts, EngineError> {
+        #[cfg(feature = "amd")]
+        {
+            let (tts, _) = warm_or_cpu(|| Tts::load(dir, adapter), || Tts::load_on_cpu(dir), |t: &mut Tts| t.warm_up(spec))?;
+            Ok(tts)
+        }
+        #[cfg(feature = "nvidia")]
+        {
+            let mut tts = Tts::load(dir, adapter)?;
+            tts.warm_up(spec)?;
+            Ok(tts)
+        }
+    }
+
+    fn load_with(
+        dir: &DataDir,
+        open: impl FnOnce(&Environment, &Path) -> Result<(Session, TtsProvider), EngineError>,
+    ) -> Result<Tts, EngineError> {
         let voices_file = dir.kokoro_voices();
         if !voices_file.is_file() {
             return Err(model_err(format!("não encontrei {}", voices_file.display())));
@@ -110,19 +250,12 @@ impl Tts {
             return Err(model_err(format!("não encontrei {}", model.display())));
         }
         let env = ort_env(&dir.runtime_dir().join("onnxruntime.dll"))?;
-        let cuda = CUDA::default()
-            .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
-            .with_conv_algorithm_search(ConvAlgorithmSearch::Default)
-            .with_conv_max_workspace(false)
-            .build()
-            .error_on_failure();
-        let session = Session::builder(&env)
-            .map_err(model_err)?
-            .with_execution_providers([cuda])
-            .map_err(|e| EngineError::Runtime(format!("CUDA no ONNX Runtime: {e}")))?
-            .commit_from_file(&model)
-            .map_err(|e| model_err(format!("{}: {e}", model.display())))?;
-        Ok(Tts { session, espeak, vocab, voices_file, voices: HashMap::new() })
+        let (session, provider) = open(&env, &model)?;
+        Ok(Tts { session, provider, espeak, vocab, voices_file, voices: HashMap::new() })
+    }
+
+    pub fn provider(&self) -> TtsProvider {
+        self.provider
     }
 
     fn styles(&mut self, voice: &str) -> Result<&VoiceStyles, EngineError> {
@@ -221,5 +354,73 @@ mod tests {
         let book = crate::ProfileBook::defaults();
         let spec = VoiceSpec::from(&book.profiles[1]);
         assert_eq!(spec, VoiceSpec { voice: "am_adam".into(), speed: 1.0, pitch: -4 });
+    }
+
+    #[test]
+    fn primary_kept_when_it_works() {
+        let (v, fell_back) = open_with_fallback(|| Ok(1), || Ok(2)).unwrap();
+        assert_eq!((v, fell_back), (1, false));
+    }
+
+    #[test]
+    fn probe_failure_falls_back_to_cpu() {
+        // The DirectML session opened, but its probe run failed.
+        let (v, fell_back) = open_with_fallback(|| Err(EngineError::Model("probe".into())), || Ok(2)).unwrap();
+        assert_eq!((v, fell_back), (2, true));
+    }
+
+    #[test]
+    fn both_failing_reports_both() {
+        let e = open_with_fallback::<()>(|| Err(EngineError::Runtime("dml".into())), || Err(EngineError::Model("cpu".into())))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("dml") && e.contains("cpu"), "{e}");
+    }
+
+    #[test]
+    fn warm_up_failure_on_the_card_reopens_on_the_cpu() {
+        // The card's session opened (and passed its probe), but the real warm-up phrase failed.
+        let warm = |t: &mut &str| if *t == "card" { Err(EngineError::Model("warm-up".into())) } else { Ok(()) };
+        let (t, fell_back) = warm_or_cpu(|| Ok("card"), || Ok("cpu"), warm).unwrap();
+        assert_eq!((t, fell_back), ("cpu", true));
+        let (t, fell_back) = warm_or_cpu(|| Ok("cpu"), || Ok("never"), warm).unwrap();
+        assert_eq!((t, fell_back), ("cpu", false));
+    }
+
+    #[test]
+    fn only_the_cpu_voice_warns() {
+        assert_eq!(provider_warning(TtsProvider::Cpu), Some("A voz está rodando no processador: pode sair mais devagar."));
+        assert_eq!(provider_warning(TtsProvider::DirectMl), None);
+        assert_eq!(provider_warning(TtsProvider::Cuda), None);
+    }
+
+    /// The DirectML rewrite (scripts/patch-kokoro-dml.py) must not change Kokoro's output.
+    /// Needs RRT_DATA_DIR with both models (amd-data links the original next to the -dml copy).
+    #[cfg(feature = "amd")]
+    #[test]
+    #[ignore = "needs the data dir with both Kokoro models"]
+    fn patched_kokoro_matches_the_original_on_cpu() {
+        use crate::gpu::Gpu;
+        let dir = DataDir::resolve();
+        let env = ort_env(&dir.runtime_dir().join("onnxruntime.dll")).unwrap();
+        let styles = VoiceStyles::load(&dir.kokoro_voices(), "am_michael").unwrap();
+        let run = |model: PathBuf| -> Vec<f32> {
+            // No provider registered: ONNX Runtime runs on the CPU.
+            let mut session = Session::builder(&env).unwrap().commit_from_file(&model).unwrap();
+            let mut ids = vec![0i64];
+            ids.extend(50..90);
+            ids.push(0);
+            let n = ids.len();
+            let tokens = Tensor::from_array(([1usize, n], ids)).unwrap();
+            let style = Tensor::from_array(([1usize, STYLE_DIM], styles.for_tokens(1).to_vec())).unwrap();
+            let speed = Tensor::from_array(([1usize], vec![1.0f32])).unwrap();
+            let outputs = session.run(ort::inputs!["tokens" => tokens, "style" => style, "speed" => speed]).unwrap();
+            outputs["audio"].try_extract_tensor::<f32>().unwrap().1.to_vec()
+        };
+        let original = run(dir.kokoro_model_for(Gpu::Nvidia));
+        let patched = run(dir.kokoro_model_for(Gpu::Amd));
+        assert_eq!(original.len(), patched.len());
+        let max_diff = original.iter().zip(&patched).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert_eq!(max_diff, 0.0);
     }
 }

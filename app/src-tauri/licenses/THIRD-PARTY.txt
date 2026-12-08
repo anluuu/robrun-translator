@@ -11,7 +11,7 @@ espeak-ng 1.52.0 (espeak-ng.dll e espeak-ng-data)
   Código-fonte: https://github.com/espeak-ng/espeak-ng
   Usado para transformar o texto em inglês em fonemas antes da voz.
 
-cudart64_12.dll (NVIDIA CUDA Runtime 12)
+cudart64_12.dll (NVIDIA CUDA Runtime 12) — só no instalador NVIDIA
   Redistribuído conforme o contrato de licença do CUDA Toolkit da NVIDIA (CUDA EULA,
   https://docs.nvidia.com/cuda/eula/).
 
@@ -19,6 +19,7 @@ Compilados dentro do programa
 -----------------------------
 
 whisper.cpp — licença MIT. https://github.com/ggml-org/whisper.cpp
+  (CUDA no instalador NVIDIA, Vulkan no instalador AMD.)
 
 Baixados na primeira vez que o programa abre
 --------------------------------------------
@@ -29,6 +30,17 @@ o SHA-256 de cada um.
 Modelo Whisper medium (ggml) e VAD Silero (ggml) — licença MIT, de huggingface.co (ggerganov e ggml-org).
 Kokoro-82M (kokoro-v1.0.onnx e voices-v1.0.bin) — licença Apache-2.0, de
   github.com/thewh1teagle/kokoro-onnx.
+
+Instalador NVIDIA:
 ONNX Runtime (GPU) — licença MIT, do pacote oficial da Microsoft no PyPI.
 cuDNN, cuBLAS e cuFFT — da NVIDIA, dos pacotes oficiais da NVIDIA no PyPI, sob as licenças da
   NVIDIA que acompanham esses pacotes.
+
+Instalador AMD:
+ONNX Runtime (DirectML) — licença MIT, do pacote oficial da Microsoft no PyPI
+  (onnxruntime-directml).
+DirectML.dll — da Microsoft, do mesmo pacote, redistribuível sob a licença do DirectML que o
+  acompanha.
+Kokoro-82M modificado (kokoro-v1.0-dml.onnx) — licença Apache-2.0. É o kokoro-v1.0.onnx com 3
+  operações reescritas para o DirectML, com a mesma saída (scripts/patch-kokoro-dml.py), publicado
+  em github.com/anluuu/robrun-translator/releases (modelos-amd-v1).

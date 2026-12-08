@@ -3149,7 +3149,7 @@ dependencies = [
 
 [[package]]
 name = "rrt-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rrt-engine",
  "serde",
@@ -3160,7 +3160,7 @@ dependencies = [
 
 [[package]]
 name = "rrt-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "hound",
@@ -3177,6 +3177,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "ureq",
  "whisper-rs",
+ "whisper-rs-sys",
  "windows 0.101.0",
  "zip",
 ]
@@ -4879,6 +4880,7 @@ version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2088172d00f936c348d6a72f488dc2660ab3f507263a195df308a3c2383229f6"
 dependencies = [
+ "libc",
  "whisper-rs-sys",
 ]
 

@@ -1,5 +1,10 @@
 //! Rob Run translator engine: speech in Portuguese → English speech on a virtual cable.
 
+#[cfg(all(feature = "nvidia", feature = "amd"))]
+compile_error!("pick one GPU flavor: build with either the `nvidia` or the `amd` feature, not both");
+#[cfg(not(any(feature = "nvidia", feature = "amd")))]
+compile_error!("pick a GPU flavor: build with the `nvidia` (default) or the `amd` feature");
+
 pub mod asr;
 pub mod audio_types;
 pub mod devices;
@@ -8,6 +13,7 @@ pub mod error;
 pub mod espeak;
 pub mod focus;
 pub mod glossary;
+pub mod gpu;
 pub mod keys;
 pub mod live;
 pub mod mixer;

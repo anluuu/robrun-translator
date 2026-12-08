@@ -32,6 +32,68 @@ fn speech_segments(vad: &mut WhisperVadContext, samples: &[f32]) -> Option<Vec<(
     Some(segments.map(|s| (s.start / 100.0, s.end / 100.0)).collect())
 }
 
+/// A GPU as whisper.cpp counts them for `gpu_device`: ggml's GPU and integrated-GPU devices, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GpuDevice {
+    pub description: String,
+    pub integrated: bool,
+}
+
+/// The GPUs whisper.cpp can run on (Vulkan devices in the AMD build, CUDA ones in the NVIDIA build).
+/// Empty when the GPU backend finds none, e.g. no Vulkan 1.2 device. In the AMD build, call it only
+/// when `pc::vulkan_present()`: vulkan-1.dll is delay-loaded and its absence would crash here.
+pub fn whisper_gpu_devices() -> Vec<GpuDevice> {
+    use std::ffi::CStr;
+    use whisper_rs_sys::{
+        ggml_backend_dev_count, ggml_backend_dev_description, ggml_backend_dev_get, ggml_backend_dev_type,
+        ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU as GPU, ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU as IGPU,
+    };
+    let mut list = Vec::new();
+    // SAFETY: ggml's device registry is built once and lives for the whole process; the description
+    // is a NUL-terminated string it owns, copied before the next call.
+    unsafe {
+        for i in 0..ggml_backend_dev_count() {
+            let dev = ggml_backend_dev_get(i);
+            let kind = ggml_backend_dev_type(dev);
+            if kind != GPU && kind != IGPU {
+                continue;
+            }
+            let text = ggml_backend_dev_description(dev);
+            let description = if text.is_null() { String::new() } else { CStr::from_ptr(text).to_string_lossy().into_owned() };
+            list.push(GpuDevice { description, integrated: kind == IGPU });
+        }
+    }
+    list
+}
+
+/// whisper.cpp's `gpu_device` for the card the PC check picked (`card` = its DXGI name). Vulkan lists
+/// cards in its own order, often the CPU's integrated GPU first; without a name match, the first
+/// dedicated card; with only integrated ones, the first. None = no GPU device at all.
+pub fn pick_whisper_device(devices: &[GpuDevice], card: Option<&str>) -> Option<i32> {
+    if devices.is_empty() {
+        return None;
+    }
+    let wanted = card.map(|c| c.trim().to_lowercase());
+    let by_name = wanted.and_then(|w| devices.iter().position(|d| d.description.trim().to_lowercase() == w));
+    let index = by_name.or_else(|| devices.iter().position(|d| !d.integrated)).unwrap_or(0);
+    Some(index as i32)
+}
+
+/// The `gpu_device` this build passes to whisper.cpp. NVIDIA: 0 (CUDA's own order, as before).
+/// AMD: the card named `card` on Vulkan; an error with the driver advice if Vulkan has no usable card.
+pub fn whisper_device(card: Option<&str>) -> Result<i32, EngineError> {
+    match crate::gpu::GPU {
+        crate::gpu::Gpu::Nvidia => Ok(0),
+        crate::gpu::Gpu::Amd => {
+            let no_vulkan = || EngineError::Runtime(crate::setup::pc::NO_VULKAN.to_string());
+            if !crate::setup::pc::vulkan_present() {
+                return Err(no_vulkan());
+            }
+            pick_whisper_device(&whisper_gpu_devices(), card).ok_or_else(no_vulkan)
+        }
+    }
+}
+
 pub struct Asr {
     state: WhisperState,
     /// Silero VAD, run alongside Whisper as a silence gate (not through FullParams: whisper-rs
@@ -41,7 +103,13 @@ pub struct Asr {
 }
 
 impl Asr {
+    /// On whisper.cpp's first GPU (`gpu_device` 0).
     pub fn load(model: &Path, vad_model: &Path) -> Result<Asr, EngineError> {
+        Asr::load_on(model, vad_model, 0)
+    }
+
+    /// On whisper.cpp's GPU number `gpu_device` (see `whisper_device`).
+    pub fn load_on(model: &Path, vad_model: &Path, gpu_device: i32) -> Result<Asr, EngineError> {
         for p in [model, vad_model] {
             if !p.is_file() {
                 return Err(EngineError::Model(format!("não encontrei {}", p.display())));
@@ -50,6 +118,7 @@ impl Asr {
         whisper_rs::install_logging_hooks();
         let mut cp = WhisperContextParameters::default();
         cp.use_gpu = true;
+        cp.gpu_device = gpu_device;
         cp.flash_attn = true;
         let ctx = WhisperContext::new_with_params(model, cp)
             .map_err(|e| EngineError::Model(format!("Whisper não carregou {}: {e:?}", model.display())))?;
@@ -140,6 +209,46 @@ fn decode(state: &mut WhisperState, p: FullParams, samples: &[f32]) -> Result<As
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dev(description: &str, integrated: bool) -> GpuDevice {
+        GpuDevice { description: description.into(), integrated }
+    }
+
+    #[test]
+    fn whisper_uses_the_card_the_pc_check_picked() {
+        // A Ryzen 7000 desktop: the CPU's small Radeon is listed first.
+        let devices = [dev("AMD Radeon(TM) Graphics", true), dev("AMD Radeon RX 6600", false)];
+        assert_eq!(pick_whisper_device(&devices, Some("AMD Radeon RX 6600")), Some(1));
+        assert_eq!(pick_whisper_device(&devices, Some("amd radeon rx 6600 ")), Some(1));
+    }
+
+    #[test]
+    fn without_a_name_match_whisper_takes_the_first_dedicated_card() {
+        let devices = [dev("AMD Radeon(TM) Graphics", true), dev("AMD Radeon RX 7600", false), dev("NVIDIA GeForce RTX 3060", false)];
+        assert_eq!(pick_whisper_device(&devices, Some("Some other name")), Some(1));
+        assert_eq!(pick_whisper_device(&devices, None), Some(1));
+    }
+
+    #[test]
+    fn only_an_integrated_card_is_still_used() {
+        assert_eq!(pick_whisper_device(&[dev("AMD Radeon(TM) Graphics", true)], None), Some(0));
+    }
+
+    #[test]
+    #[ignore = "reads this PC's cards through the GPU backend (the owner's RTX 4060)"]
+    fn whisper_device_is_the_pc_checks_card() {
+        let adapters = crate::setup::pc::query_adapters();
+        let card = crate::setup::pc::best_adapter(&adapters).unwrap();
+        let devices = whisper_gpu_devices();
+        println!("{devices:?}");
+        let device = whisper_device(Some(&card.name)).unwrap();
+        assert_eq!(devices[device as usize].description.trim().to_lowercase(), card.name.trim().to_lowercase());
+    }
+
+    #[test]
+    fn no_vulkan_device_is_none() {
+        assert_eq!(pick_whisper_device(&[], Some("AMD Radeon RX 6600")), None);
+    }
 
     fn heard(text: &str) -> AsrResult {
         AsrResult { text: text.into(), no_speech_prob: 0.01 }

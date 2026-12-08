@@ -64,7 +64,7 @@ Depois de editar qualquer um dos dois, feche e abra o tradutor de novo.
 
 ## Versão Rust (em desenvolvimento)
 
-Um `.exe` só, para compartilhar com os amigos (por enquanto só placas NVIDIA). Para rodar aqui:
+Um `.exe` só, para compartilhar com os amigos, em dois instaladores do mesmo código: **NVIDIA** (Whisper e Kokoro em CUDA) e **AMD** (Whisper em Vulkan, Kokoro em DirectML, com reserva no processador se o DirectML falhar; a voz sai um pouco mais lenta). Placas Intel devem rodar com o instalador AMD, mas não foram testadas. A primeira tela do app confere a placa e aponta o instalador certo. Para rodar aqui:
 
 1. Uma vez: `. .\scripts\rust-env.ps1` e depois `.\scripts\rust-dev-setup.ps1`. Copia modelos e DLLs da instalação Python para `%USERPROFILE%\.tts-robrun\rust-data` (~3,8GB).
 2. Compilar: `. .\scripts\rust-env.ps1; cargo build -p rrt-app --release` (a primeira vez demora; o CUDA Toolkit 12.9, o CMake e o LLVM precisam estar instalados).
@@ -77,12 +77,17 @@ Um `.exe` só, para compartilhar com os amigos (por enquanto só placas NVIDIA).
 6. Tradução ligada/desligada: clique no cartão "Tradução PT→EN". Desligada, segurar T manda **a sua própria voz** ao vivo para o jogo, com o tom e os efeitos do perfil. O app sempre abre com a tradução ligada.
 7. Soundboard: arraste um `.mp3`, `.wav` ou `.ogg` para a janela (até 9 sons, cortados em 30 s, volume igualado). Logo depois a janela pede a tecla do som: aperte uma letra, um número, F1–F12 ou uma tecla do teclado numérico (Esc deixa sem tecla, Del tira a tecla). Para trocar depois, clique na tecla do som; a tecla de **Parar** (padrão Num0) troca do mesmo jeito. No jogo, a tecla do som toca para o time e no seu fone. A tecla também chega ao jogo (o app só lê o teclado), então escolha uma que você não usa lá. Clicar num som na janela toca só no fone. A lista fica em `rust-data\sounds.toml` e as cópias dos arquivos em `rust-data\sounds\`.
 
-Testes: `cargo test -p rrt-engine` (rápidos) e `cargo test -p rrt-engine -- --ignored --test-threads=1` (GPU e fone; nunca abrem o CABLE). Medir: `cargo run -p rrt-engine --release --bin benchmark`.
+Testes: `.\scripts\test-engine.ps1` (rápidos) e `.\scripts\test-engine.ps1 -Gpu` (também GPU e fone; nunca abrem o CABLE). Medir: `cargo run -p rrt-engine --release --bin benchmark`.
+
+Versão AMD aqui (precisa do Vulkan SDK em `C:\VulkanSDK\1.4.363.1`): `. .\scripts\rust-env.ps1 -Amd` aponta o build para `%USERPROFILE%\rvk` (caminho curto: o build dos shaders Vulkan falha com caminhos longos) e os dados para `%USERPROFILE%\.tts-robrun\amd-data`; passe `$env:RRT_CARGO_FLAGS` ao cargo (`--no-default-features --features amd`). Testes: `.\scripts\test-engine.ps1 -Amd`. O Kokoro da versão AMD é o original com 3 operações reescritas para o DirectML (`scripts\patch-kokoro-dml.py`; `scripts\compare-kokoro.py` confere que a saída é a mesma).
 
 ### Instalador para os amigos
 
-- Gerar: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1`. Compila para todas as placas suportadas (RTX 20/GTX 16 até RTX 50) em `%USERPROFILE%\.tts-robrun\target-dist`, junta `cudart64_12.dll`, o espeak e as licenças (de `rust-data` e `app\src-tauri\licenses`) e cria `target-dist\release\bundle\nsis\Tradutor Rob Run_0.1.0_x64-setup.exe`. A primeira vez demora; precisa do Tauri CLI (`cargo install tauri-cli --version "^2" --locked`).
-- O instalador põe o programa em `%LOCALAPPDATA%\Tradutor Rob Run`, sem pedir administrador. Na primeira vez que abre, o app mostra 5 telas (PC, VB-Cable, microfone e fone, configuração do jogo, teste) e baixa ~2,8 GB das fontes oficiais para `%LOCALAPPDATA%\RobRunTranslator`, retomando de onde parou se a internet cair ou o app fechar. A ⚙ tem "Refazer a configuração inicial".
+- Gerar: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1 [-Gpu amd]`.
+  - NVIDIA (padrão): compila para todas as placas suportadas (RTX 20/GTX 16 até RTX 50) em `%USERPROFILE%\.tts-robrun\target-dist`, junta `cudart64_12.dll`, o espeak e as licenças (de `rust-data` e `app\src-tauri\licenses`) e cria `target-dist\release\bundle\nsis\Tradutor Rob Run_0.2.0_x64-NVIDIA-setup.exe`.
+  - `-Gpu amd`: compila em `%USERPROFILE%\rvk-dist`, sem nenhum arquivo CUDA, e cria `rvk-dist\release\bundle\nsis\Tradutor Rob Run_0.2.0_x64-AMD-setup.exe`.
+  - A primeira vez demora; precisa do Tauri CLI (`cargo install tauri-cli --version "^2" --locked`).
+- O instalador põe o programa em `%LOCALAPPDATA%\Tradutor Rob Run`, sem pedir administrador. Na primeira vez que abre, o app mostra 5 telas (PC, VB-Cable, microfone e fone, configuração do jogo, teste) e baixa ~2,8 GB (NVIDIA) ou ~1,2 GB (AMD; o Kokoro reescrito vem da Release `modelos-amd-v1` deste repositório) das fontes oficiais para `%LOCALAPPDATA%\RobRunTranslator`, retomando de onde parou se a internet cair ou o app fechar. A ⚙ tem "Refazer a configuração inicial".
 - Testar a primeira vez sem mexer nos seus dados: aponte `RRT_DATA_DIR` para uma pasta vazia antes de abrir o app.
-- Conferir se os 8 links oficiais continuam no ar (só o tamanho, sem baixar nada): `$env:RRT_ONLINE = "1"; cargo test -p rrt-engine manifest_sources_answer`.
+- Conferir se os links de download dos dois instaladores continuam no ar (só o tamanho, sem baixar nada): `$env:RRT_ONLINE = "1"; cargo test -p rrt-engine manifest_sources_answer`.
 - Guia para quem vai instalar: [docs/amigos/como-instalar.md](docs/amigos/como-instalar.md).
