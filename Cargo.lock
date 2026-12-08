@@ -3177,6 +3177,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "ureq",
  "whisper-rs",
+ "whisper-rs-sys",
  "windows 0.101.0",
  "zip",
 ]

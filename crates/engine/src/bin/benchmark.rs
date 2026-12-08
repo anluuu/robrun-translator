@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
-use rrt_engine::asr::Asr;
+use rrt_engine::asr::{Asr, whisper_device};
 use rrt_engine::audio_types::Audio;
 use rrt_engine::gpu::{GPU, Gpu};
 use rrt_engine::runtime::prepare_runtime;
@@ -77,15 +77,15 @@ fn run() -> Result<bool, String> {
     };
     println!("Perfil: {} ({}, velocidade {}, tom {:+})", profile.name, profile.voice, profile.speed, profile.pitch);
     let spec = VoiceSpec::from(&profile);
-    let mut asr = Asr::load(&dir.whisper_model(), &dir.vad_model()).map_err(e)?;
-    let adapter = match GPU {
-        Gpu::Amd => best_adapter(&query_adapters()).map(|a| a.index),
+    let card = match GPU {
+        Gpu::Amd => best_adapter(&query_adapters()).cloned(),
         Gpu::Nvidia => None,
     };
-    let mut tts = Tts::load(&dir, adapter).map_err(e)?;
-    println!("Kokoro em: {:?}", tts.provider());
+    let device = whisper_device(card.as_ref().map(|c| c.name.as_str())).map_err(e)?;
+    let mut asr = Asr::load_on(&dir.whisper_model(), &dir.vad_model(), device).map_err(e)?;
     asr.warm_up().map_err(e)?;
-    tts.warm_up(&spec).map_err(e)?;
+    let mut tts = Tts::load_warm(&dir, card.as_ref().map(|c| c.index), &spec).map_err(e)?;
+    println!("Whisper no dispositivo {device}; Kokoro em: {:?}", tts.provider());
     let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
     let vram_delta = vram_used_mb() - vram_before;
 

@@ -15,9 +15,10 @@ const MIN_COMPUTE: (u32, u32) = (7, 5);
 const SMALL_VRAM_MB: u64 = 6000;
 const NOT_NVIDIA: &str = "Sua placa é {name}. Use o instalador AMD do tradutor.";
 const NO_GPU: &str = "Não encontrei uma placa de vídeo.";
-const NO_VULKAN: &str = "A placa não tem Vulkan: atualize o driver da placa de vídeo.";
+pub const NO_VULKAN: &str = "A placa não tem Vulkan: atualize o driver da placa de vídeo.";
 const NVIDIA_ON_AMD_BUILD: &str = "Sua placa é NVIDIA: o instalador NVIDIA deixa a voz mais rápida.";
 const INTEL_UNTESTED: &str = "Placas Intel não foram testadas.";
+const NVIDIA_DRIVER_UNREADABLE: &str = "Não consegui ler o driver da NVIDIA: reinstale ou atualize o driver da placa de vídeo.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vendor {
@@ -150,6 +151,12 @@ fn check_nvidia_build(nvidia: &Result<NvidiaInfo, String>, adapters: &[Adapter],
     let Ok(info) = nvidia else {
         // No NVIDIA driver: name the card that is there, and where its installer is.
         let only = match best_adapter(adapters) {
+            // An NVIDIA card whose driver did not answer: the fix is the driver, not the other installer.
+            Some(card) if card.vendor == Vendor::Nvidia => CheckLine {
+                level: Level::Block,
+                text: NVIDIA_DRIVER_UNREADABLE.into(),
+                link: Some(Link::NvidiaDrivers),
+            },
             Some(card) => CheckLine { level: Level::Block, text: NOT_NVIDIA.replace("{name}", &card.name), link: Some(Link::Releases) },
             None => line(Level::Block, NO_GPU.into()),
         };
@@ -226,6 +233,12 @@ pub fn query_adapters() -> Vec<Adapter> {
         }
         list
     }
+}
+
+/// AMD build: whether Whisper can run on Vulkan here (the loader is installed and ggml finds a
+/// GPU on it: an old driver's loader can lack a Vulkan 1.2 device).
+pub fn vulkan_ready() -> bool {
+    vulkan_present() && !crate::asr::whisper_gpu_devices().is_empty()
 }
 
 /// Whether the Vulkan loader (installed by the video driver) is on this PC.
@@ -396,6 +409,18 @@ mod tests {
                 text: "Sua placa é AMD Radeon RX 6600. Use o instalador AMD do tradutor.".into(),
                 link: Some(Link::Releases),
             }]
+        );
+        assert!(r.blocked);
+    }
+
+    #[test]
+    fn nvidia_card_without_a_readable_driver_asks_for_the_driver() {
+        // nvml failed, but DXGI sees an NVIDIA card: the AMD installer is not the answer.
+        let card = adapter(0, "NVIDIA GeForce RTX 3060", 12288, Vendor::Nvidia);
+        let r = check_pc(Gpu::Nvidia, &Err("nvmlInit falhou".into()), &[card], true, FREE, NEED);
+        assert_eq!(
+            r.lines,
+            [CheckLine { level: Level::Block, text: NVIDIA_DRIVER_UNREADABLE.into(), link: Some(Link::NvidiaDrivers) }]
         );
         assert!(r.blocked);
     }

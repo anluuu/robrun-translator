@@ -12,7 +12,7 @@ use rrt_engine::setup::download::{Downloader, Phase, Progress};
 use rrt_engine::setup::links::{self, LinkTarget};
 use rrt_engine::setup::manifest::{items, missing, required_free};
 use rrt_engine::gpu::{GPU, Gpu};
-use rrt_engine::setup::pc::{PcReport, check_pc, free_space, query_adapters, query_nvidia, vulkan_present};
+use rrt_engine::setup::pc::{PcReport, check_pc, free_space, query_adapters, query_nvidia, vulkan_ready};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
@@ -78,7 +78,12 @@ pub async fn setup_check_pc(app: AppHandle, state: State<'_, Arc<AppState>>, set
         Gpu::Nvidia => query_nvidia(),
         Gpu::Amd => Err("versão AMD".to_string()),
     };
-    let report = check_pc(GPU, &nvidia, &query_adapters(), vulkan_present(), free_space(&root), required_free(&todo));
+    // Only the AMD build runs on Vulkan (and only it may touch the delay-loaded vulkan-1.dll).
+    let vulkan = match GPU {
+        Gpu::Amd => vulkan_ready(),
+        Gpu::Nvidia => true,
+    };
+    let report = check_pc(GPU, &nvidia, &query_adapters(), vulkan, free_space(&root), required_free(&todo));
     if !report.blocked {
         if todo.is_empty() {
             let done = Progress { done: 0, total: 0, label: String::new(), phase: Phase::Done };

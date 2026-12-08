@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use rrt_engine::asr::Asr;
+use rrt_engine::asr::{Asr, whisper_device};
 use rrt_engine::devices::{DeviceInfo, list_devices};
 use rrt_engine::focus::{FocusRule, FocusWatcher};
 use rrt_engine::overlay::OverlayModel;
@@ -622,15 +622,16 @@ fn start(app: &AppHandle, state: &Arc<AppState>) -> Result<EngineParts, EngineEr
     // Devices first: a missing mic or CABLE is reported before the models take their time.
     let audio_set = AudioSet::open(&settings)?;
 
-    let mut asr = Asr::load(&dir.whisper_model(), &dir.vad_model())?;
-    asr.warm_up()?;
-    // DirectML runs on the card with the most memory (the AMD build; CUDA picks its own).
-    let adapter = match GPU {
-        Gpu::Amd => best_adapter(&query_adapters()).map(|a| a.index),
+    // AMD build: Whisper (Vulkan) and Kokoro (DirectML) run on the card with the most memory,
+    // the one the PC check names. The NVIDIA build keeps CUDA's own pick.
+    let card = match GPU {
+        Gpu::Amd => best_adapter(&query_adapters()).cloned(),
         Gpu::Nvidia => None,
     };
-    let mut tts = Tts::load(dir, adapter)?;
-    tts.warm_up(&VoiceSpec::from(&state.active_profile()))?;
+    let device = whisper_device(card.as_ref().map(|c| c.name.as_str()))?;
+    let mut asr = Asr::load_on(&dir.whisper_model(), &dir.vad_model(), device)?;
+    asr.warm_up()?;
+    let tts = Tts::load_warm(dir, card.as_ref().map(|c| c.index), &VoiceSpec::from(&state.active_profile()))?;
     let voice_warning = provider_warning(tts.provider()).map(str::to_string);
 
     let notify: Notify = {

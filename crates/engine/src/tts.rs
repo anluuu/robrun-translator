@@ -124,6 +124,27 @@ pub fn open_with_fallback<T>(
     }
 }
 
+/// Opens with `on_card` and warms up; if either fails, opens with `on_cpu` and warms up there.
+/// The bool is true when the CPU was used.
+pub fn warm_or_cpu<T>(
+    on_card: impl FnOnce() -> Result<T, EngineError>,
+    on_cpu: impl FnOnce() -> Result<T, EngineError>,
+    warm: impl Fn(&mut T) -> Result<(), EngineError>,
+) -> Result<(T, bool), EngineError> {
+    open_with_fallback(
+        || {
+            let mut t = on_card()?;
+            warm(&mut t)?;
+            Ok(t)
+        },
+        || {
+            let mut t = on_cpu()?;
+            warm(&mut t)?;
+            Ok(t)
+        },
+    )
+}
+
 fn commit(mut builder: SessionBuilder, model: &Path) -> Result<Session, EngineError> {
     builder.commit_from_file(model).map_err(|e| model_err(format!("{}: {e}", model.display())))
 }
@@ -186,6 +207,35 @@ fn probe(session: &mut Session) -> Result<(), EngineError> {
 impl Tts {
     /// `adapter`: the DXGI index of the card DirectML should use (AMD build; the NVIDIA build ignores it).
     pub fn load(dir: &DataDir, adapter: Option<u32>) -> Result<Tts, EngineError> {
+        Tts::load_with(dir, |env, model| open_session(env, model, adapter))
+    }
+
+    /// Kokoro on the CPU only (the AMD build's fallback).
+    #[cfg(feature = "amd")]
+    fn load_on_cpu(dir: &DataDir) -> Result<Tts, EngineError> {
+        Tts::load_with(dir, |env, model| Ok((commit(Session::builder(env).map_err(model_err)?, model)?, TtsProvider::Cpu)))
+    }
+
+    /// `load`, then the warm-up phrase in `spec`'s voice. In the AMD build a warm-up that fails on
+    /// the card reopens Kokoro on the CPU (the probe in `load` only catches the cards that fail at once).
+    pub fn load_warm(dir: &DataDir, adapter: Option<u32>, spec: &VoiceSpec) -> Result<Tts, EngineError> {
+        #[cfg(feature = "amd")]
+        {
+            let (tts, _) = warm_or_cpu(|| Tts::load(dir, adapter), || Tts::load_on_cpu(dir), |t: &mut Tts| t.warm_up(spec))?;
+            Ok(tts)
+        }
+        #[cfg(feature = "nvidia")]
+        {
+            let mut tts = Tts::load(dir, adapter)?;
+            tts.warm_up(spec)?;
+            Ok(tts)
+        }
+    }
+
+    fn load_with(
+        dir: &DataDir,
+        open: impl FnOnce(&Environment, &Path) -> Result<(Session, TtsProvider), EngineError>,
+    ) -> Result<Tts, EngineError> {
         let voices_file = dir.kokoro_voices();
         if !voices_file.is_file() {
             return Err(model_err(format!("não encontrei {}", voices_file.display())));
@@ -200,7 +250,7 @@ impl Tts {
             return Err(model_err(format!("não encontrei {}", model.display())));
         }
         let env = ort_env(&dir.runtime_dir().join("onnxruntime.dll"))?;
-        let (session, provider) = open_session(&env, &model, adapter)?;
+        let (session, provider) = open(&env, &model)?;
         Ok(Tts { session, provider, espeak, vocab, voices_file, voices: HashMap::new() })
     }
 
@@ -325,6 +375,16 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("dml") && e.contains("cpu"), "{e}");
+    }
+
+    #[test]
+    fn warm_up_failure_on_the_card_reopens_on_the_cpu() {
+        // The card's session opened (and passed its probe), but the real warm-up phrase failed.
+        let warm = |t: &mut &str| if *t == "card" { Err(EngineError::Model("warm-up".into())) } else { Ok(()) };
+        let (t, fell_back) = warm_or_cpu(|| Ok("card"), || Ok("cpu"), warm).unwrap();
+        assert_eq!((t, fell_back), ("cpu", true));
+        let (t, fell_back) = warm_or_cpu(|| Ok("cpu"), || Ok("never"), warm).unwrap();
+        assert_eq!((t, fell_back), ("cpu", false));
     }
 
     #[test]
